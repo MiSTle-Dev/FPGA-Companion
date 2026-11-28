@@ -4,6 +4,10 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#if __has_include("board.h")
+#include "board.h"
+#endif
+
 #define LOGO "\r\n\r\n\033[1;33m"\
 "       __  __ _ ____ _____ _\r\n"\
 "      |  \\/  (_) ___|_   _| | ___\r\n"\
@@ -96,9 +100,9 @@ void mcu_hw_jtag_set_clock(uint32_t);
 #define FPGA_BOOT_TIMEOUT 5000    /* give FPGA 5 seconds to boot */
 #endif
 
-#if MISTLE_BOARD == 4 || MISTLE_BOARD == 6
+#ifdef ENABLE_SDIO
 #include "sdio.h"
-// currently only the Dev20k
+// currently only the Dev20k/dev25k and mini20k
 void mcu_hw_jtag_set_pins(uint8_t dir, uint8_t data);
 uint8_t mcu_hw_jtag_tms(uint8_t tdi, uint8_t data, int len);
 void mcu_hw_jtag_data(uint8_t *txd, uint8_t *rxd, int len);
@@ -108,7 +112,6 @@ void mcu_hw_jtag_toggleClk(uint32_t);
 void mcu_hw_jtag_set_clock(uint32_t);
 
 // this board also has the ability to boot the FPGA from SD card
-#include "sdio.h"
 #define DIRECT_SDC_SUPPORTED
 #define ENABLE_JTAG
 #define FPGA_BOOT_TIMEOUT 5000    // give FPGA 5 seconds to boot

@@ -79,6 +79,11 @@ static void pio_usb_task(__attribute__((unused)) void *parms) {
       usb_jtag_poll();
 #endif
 #endif
+
+#ifdef ENABLE_USB_AUDIO
+      // run audio tasks
+      usb_audio_poll();
+#endif
     }
 #ifdef ENABLE_USB_HID
     usb_hid_leds_poll();
@@ -427,12 +432,86 @@ void mcu_hw_fpga_reconfig(bool run) {
 #endif
 }
 
-#ifdef PIN_3WAY_SELECT
-static void button_irq_handler(void) {
-  if(gpio_get_irq_event_mask(PIN_3WAY_CLICK) & GPIO_IRQ_EDGE_FALL) {
-    gpio_acknowledge_irq(PIN_3WAY_CLICK, GPIO_IRQ_EDGE_FALL);
-    menu_notify(MENU_EVENT_TOGGLE);
+/* ======================================================================= */
+/* ======                     3 way rocker switch                ========= */
+/* ======================================================================= */
+
+#ifdef ENABLE_ROCKER
+// The Mini20k has a 3 way rocker switch connected to the MCU. This can be
+// used to control the menu
+static const int rocker_pin[] = { PIN_ROCKER_CLICK, PIN_ROCKER_UP, PIN_ROCKER_DOWN };
+static const char *rocker_pin_name[] = { "CLICK", "UP   ", "DOWN " };  
+
+static TimerHandle_t rocker_timer = NULL;  
+
+static void rocker_timer_handler(TimerHandle_t timer) {
+  int id = (int)pvTimerGetTimerID(timer);
+
+  // if the timer expires it means that it's at least 10ms since the
+  // press event, so check the pin state. If it's still 0, then
+  // the button is still pressed
+  if(!gpio_get(rocker_pin[id])) {
+    // debugf("ROCKER timer %s fired after %d!!!", rocker_pin_name[id], (int)xTimerGetPeriod( timer));
+
+    if(xTimerGetPeriod(timer)<100) {    
+      if(id == 0) {
+	if(!osd_is_visible())
+	  menu_notify(MENU_EVENT_ROCKER);
+	else
+	  menu_notify(MENU_EVENT_SELECT);
+      }
+
+      // the up/down direction can be swapped in the config.ini
+      if(inifile_config_get_int("menu", "rocker", 0)) {	
+	if(id == 1) menu_notify(MENU_EVENT_DOWN);
+	if(id == 2) menu_notify(MENU_EVENT_UP);
+      } else {
+	if(id == 1) menu_notify(MENU_EVENT_UP);
+	if(id == 2) menu_notify(MENU_EVENT_DOWN);
+      }
+    }
+    
+    // re-arm for repeat, 10ms becomes 100ms
+    xTimerChangePeriod(timer, pdMS_TO_TICKS(100), 0);
+  } else
+    menu_notify(MENU_EVENT_KEY_RELEASE);
+}
+
+static void rocker_irq_handler(void) {
+  for(int i=0;i<3;i++) {
+    if(gpio_get_irq_event_mask(rocker_pin[i]) & GPIO_IRQ_EDGE_FALL) {
+      BaseType_t xHigherPriorityTaskWoken = pdFALSE;
+
+      // if this fires again the timer will be restarted, so that
+      // the timer will only expire if the bouncing has stopped
+      vTimerSetTimerID(rocker_timer, (void*)i);
+      xTimerChangePeriodFromISR(rocker_timer, pdMS_TO_TICKS(10), &xHigherPriorityTaskWoken);
+      xTimerResetFromISR( rocker_timer, &xHigherPriorityTaskWoken );
+	
+      gpio_acknowledge_irq(rocker_pin[i], GPIO_IRQ_EDGE_FALL);
+    }
   }
+}
+
+static void rocker_init(void) {
+  debugf("Initializing ROCKER");
+
+  // create a one shot timer for debouncing and repeat
+  rocker_timer = xTimerCreate( "Rocker timer", pdMS_TO_TICKS(10), pdFALSE,
+			       NULL, rocker_timer_handler);
+
+  // Initialize rocker buttons as inputs and use it as a menu
+  // button during runtime.
+  for(int i=0;i<3;i++) {  
+    gpio_init(rocker_pin[i]);
+    debugf("  %s = %d", rocker_pin_name[i], rocker_pin[i]);
+    gpio_set_dir(rocker_pin[i], GPIO_IN);
+    gpio_pull_up(rocker_pin[i]);
+    gpio_add_raw_irq_handler(rocker_pin[i], rocker_irq_handler);
+  }
+
+  for(int i=0;i<3;i++)
+    gpio_set_irq_enabled(rocker_pin[i], GPIO_IRQ_EDGE_FALL, true);
 }
 #endif
 
@@ -472,15 +551,8 @@ void mcu_hw_init(void) {
 
   mcu_hw_spi_init();
 
-#ifdef PIN_3WAY_SELECT
-  // Initialize 3WAY button as input and use it as a menu
-  // button during runtime. This would be extended to use the
-  // 3way on the Mini20K to control the menu
-  gpio_init(PIN_3WAY_SELECT);
-  gpio_set_dir(PIN_3WAY_SELECT, GPIO_IN);
-  gpio_pull_up(PIN_3WAY_SELECT);
-  gpio_set_irq_enabled(PIN_3WAY_SELECT, GPIO_IRQ_EDGE_FALL, true);
-  gpio_add_raw_irq_handler(PIN_3WAY_SELECT, button_irq_handler);  
+#ifdef ENABLE_ROCKER
+  rocker_init();
 #endif
   
   // initialize the LED gpios
@@ -590,7 +662,7 @@ void mcu_hw_upload_core(char *name) {
 
   // if the core is to be loaded from sd card, then the hw may need
   // to hand card access over from FPGA to the MCU
-#if MISTLE_BOARD == 4 || MISTLE_BOARD == 6   // DEV20k/DEV25K
+#ifdef ENABLE_SDIO
   if(strncasecmp(name, "/sd", 3) == 0)
     sdio_take_over();
 #endif

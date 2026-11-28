@@ -581,7 +581,8 @@ static const struct {
   // MENU/OSD
   { "MENU", "GAMEPAD_TRIGGER", CONFIG_TYPE_INT, NULL },  
   { "MENU", "HOTKEY", CONFIG_TYPE_HIDKEY, NULL },
-
+  { "MENU", "ROCKER", CONFIG_TYPE_CHOICE, "up,down" },
+  
   // System
   { "SYSTEM", "LED", CONFIG_TYPE_CHOICE, "blink,on,off" },
   

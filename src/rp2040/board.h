@@ -41,11 +41,22 @@
 #define ENABLE_JTAG
 #define ENABLE_USB_DEVICE
 #define ENABLE_SDIO
+#define ENABLE_PPP
 #elif MISTLE_BOARD == 7
 //#warning "Building for MiSTeryShieldPico2_TN20k"
 #define BOARD_NAME "ShieldPico2 TN20k"
 #define ENABLE_JTAG
 #define ENABLE_USB_DEVICE
+#elif MISTLE_BOARD == 8
+//arning "Building for Mini20k"
+#define BOARD_NAME "MiSTle Mini20k"
+#define ENABLE_JTAG
+#define ENABLE_USB_DEVICE
+#define ENABLE_SDIO
+#define ENABLE_ROCKER
+#define PIN_ROCKER_UP    4
+#define PIN_ROCKER_DOWN  5
+#define PIN_ROCKER_CLICK 6
 #else
 #error "Not a supported MiSTle board!"
 #endif
@@ -55,7 +66,6 @@
 // ------------------------------------------------------------------
 
 #ifdef ENABLE_JTAG
-#include "../jtag.h"
 
 #ifdef PICO_RP2350
 // only the rp2350 has the additional PIO needed
@@ -70,7 +80,7 @@
 #define PIN_JTAG_TDO  11
 #define PIN_JTAG_TCK  12
 
-#elif MISTLE_BOARD == 4 || MISTLE_BOARD == 6
+#elif MISTLE_BOARD == 4 || MISTLE_BOARD == 6 || MISTLE_BOARD == 8
 // dev20k and dev25k
 #define PIN_JTAG_TDI  12   // pin 15, gpio 12
 #define PIN_JTAG_TMS  13   // pin 16, gpio 13
@@ -131,6 +141,8 @@
 // the ws2040 zero is the only board that uses a ws2812 led
 #define WS2812_PIN    16
 #include "ws2812.pio.h"
+#elif MISTLE_BOARD == 8
+// the Mini20k has neither a ws2812 nor mouse/kbd/joystick leds
 #else
 // all other boards use use GPIO4, 5 and 6 for status
 // indicator leds. These are e.g. present on the
@@ -166,6 +178,10 @@ extern void mcu_hw_usb_check_devices(void);
 #include "tusb_config.h"
 #if defined(WS2812_PIN) && CFG_TUH_RPI_PIO_USB == 1
 #error "WS2812B and PIO USB cannot be used simultaneously!"
+#endif
+
+#ifdef ENABLE_USB_AUDIO
+#include "usb_audio.h"
 #endif
 
 #endif // BOARD_H

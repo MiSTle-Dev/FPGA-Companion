@@ -467,10 +467,33 @@ static bool menu_is_root(const config_menu_t *menu) {
   return menu == cfg->menu;
 }
 
+// the OSD has three slightly different operation modes:
+// - the normal mode, controlled by a keyboard or joystick
+// - the one-button-mode controlled by a single button sent from core
+//   This mode is used whenever no keyboard or joystick is connected
+// - Rocker mode where the OSD is controlled by a 3 way rocker switch
+//   This mode is used whenever the rocker has been used to open the OSD
+
+#define MENU_MODE_NORMAL   0
+#define MENU_MODE_BUTTON   1
+#define MENU_MODE_ROCKER   2
+
+static bool menu_opened_by_rocker = false;
+static uint8_t menu_get_mode(void) {
+  if(menu_opened_by_rocker)
+    return MENU_MODE_ROCKER;  
+
+  if(!mcu_hw_hid_present())
+    return MENU_MODE_BUTTON;
+
+  return MENU_MODE_NORMAL;
+}
+
 static int menu_entry_is_usable(void) {
   // not root menu? Then all entries are usable. Root menu
-  // title is only usable if no hid keyboard or gamepad is present
-  if(!menu_is_root(menu_state->menu) || !mcu_hw_hid_present()) return 1;
+  // title is only usable if no hid keyboard or gamepad is present or
+  // the rocker is being used
+  if(!menu_is_root(menu_state->menu) || menu_get_mode() != MENU_MODE_NORMAL) return 1;
 
   // in root menu only the title is unusable
   return menu_state->selected != 0;
@@ -544,12 +567,9 @@ static void menu_draw_title(const char *s, bool arrow, bool selected, const char
   if(arrow) {
     u8g2_DrawXBM(&u8g2, 0, 1, 8, 8, icn_left_bits);    
     x = 8;
-  } else if(!mcu_hw_hid_present()) {
-    // without keyboard or joystick connected, the menu runs in
-    // "single button" mode
-  
+  } else if(menu_get_mode() != MENU_MODE_NORMAL) {
     // no arrow? Then this is the root menu. In that case
-    // a cross is drawn in "single button mode"
+    // a cross is drawn in rocker or single button mode
     u8g2_DrawXBM(&u8g2, 0, 1, 8, 8, icn_empty_bits);    
     x = 10;
   }
@@ -788,7 +808,10 @@ static void menu_draw_dialog_for(const char *title, const char *msg,
   // check if osd is already visible
   if(!menu_dialog_is_open()) {
     dialog_opened_osd = !osd_is_visible();
-    if(dialog_opened_osd) osd_enable(OSD_VISIBLE);
+    if(dialog_opened_osd) {
+      menu_opened_by_rocker = false;
+      osd_enable(OSD_VISIBLE);
+    }
   }
 
   if(!dialog_disappear_timer)
@@ -824,6 +847,7 @@ void menu_draw_dialog(const char *title, const char *msg) {
 }
 
 static void menu_draw(const config_menu_t *menu, int selected, int scroll) {
+  // start redrawing everything
   u8g2_ClearBuffer(&u8g2);
  
   // =============== draw a regular menu =================
@@ -1784,10 +1808,19 @@ void menu_do(int event) {
   menu_debugf("do %d", event);
   
   if(event)  {
-    if(event == MENU_EVENT_TOGGLE) {
-      if(!osd_is_visible())
+    if(event == MENU_EVENT_ROCKER) {
+      if(!osd_is_visible()) {
+	// remember that OSD was opened by rocker
+	menu_opened_by_rocker = true;
 	osd_enable(OSD_VISIBLE);
-      else {
+      }
+    }
+      
+    if(event == MENU_EVENT_TOGGLE) {
+      if(!osd_is_visible()) {
+	menu_opened_by_rocker = false;
+	osd_enable(OSD_VISIBLE);
+      } else {
 	menu_timer_enable(false);
 	osd_enable(OSD_INVISIBLE);
 	return;  // return now to prevent OSD from being drawn, again
@@ -1826,7 +1859,15 @@ void menu_do(int event) {
   }
 
   // if no dialog is open, then draw menu/fsel
-  if(!menu_dialog_is_open()) {  
+  if(!menu_dialog_is_open()) {
+    // check if we are in root menu, the title is selected but we are now
+    // in normal menu mode (no single button, nor rocker, so the main menu's
+    // title should not be selectable). In that case select the first entry
+    // instead. This may happen if the OSD was controller by the rocker and
+    // closed by rocker and is now re-opened via the hotkey
+    if(menu_is_root(menu_state->menu) && !menu_state->selected && menu_get_mode() == MENU_MODE_NORMAL)
+      menu_state->selected = 1;
+    
     if(menu_state->type == MENU_TYPE_MENU)
       menu_draw(menu_state->menu, menu_state->selected, menu_state->scroll);
     else if(menu_state->type == MENU_TYPE_FILESELECTOR)
@@ -1923,7 +1964,10 @@ static void menu_task(__attribute__((unused)) void *parms) {
       menu_dialog_close();
       
       // open osd if it's not open, yet
-      if(!osd_is_visible()) osd_enable(OSD_VISIBLE);
+      if(!osd_is_visible()) {
+	menu_opened_by_rocker = false;
+	osd_enable(OSD_VISIBLE);
+      }
 
       // check if we are already in system menu
       if(!menu_is_systemmenu()) {
@@ -2096,10 +2140,10 @@ static void menu_button_timer_handler(__attribute__((unused)) TimerHandle_t arg)
 void menu_button_state(unsigned char state) {
   menu_debugf("Button state %02x", state);
 
-  if(mcu_hw_hid_present()) {
+  if(menu_get_mode() != MENU_MODE_BUTTON) {
     if(state & 0x01) {
-      // with keyboard and/or gamepad detected implement the same behaviour as
-      // previous versions had
+      // with keyboard and/or gamepad detected or rocker used
+      // implement the same behaviour as previous versions had
       menu_notify(MENU_EVENT_TOGGLE);
     }
   } else {
