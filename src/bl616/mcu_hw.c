@@ -1662,6 +1662,15 @@ static void board_sysinit_finish(const void *arg) {
 
 SYSINIT(board_finish, SI_SUB_DRIVERS, SI_ORDER_FOURTH, board_sysinit_finish, NULL);
 
+#ifndef CONFIG_WIFI6
+static void board_sysinit_net(const void *arg) {
+    (void)arg;
+    _tcpip_init(NULL, NULL);
+}
+
+SYSINIT(board_net, SI_SUB_NET, SI_ORDER_FIRST, board_sysinit_net, NULL);
+#endif
+
 void mcu_hw_init(void) {
   debugf("\r\n\r\n" LOGO "        FPGA Companion for BL616\r\n\r\n");
 
@@ -1710,9 +1719,7 @@ void mcu_hw_init(void) {
   shell_init_with_task(uart0);
 #endif
 
-#ifndef CONFIG_WIFI6
-  tcpip_init(NULL, NULL);
-#else
+#ifdef CONFIG_WIFI6
   wifi_init();
 #endif
 
@@ -1772,7 +1779,6 @@ void mcu_hw_reset(void) {
   usbh_deinitialize(0);
 
   bflb_mtimer_delay_ms(20);
-  hid_keyboard_init(0,  usb_dev->reg_base);
 
   HBN_Set_User_Boot_Config(0); //HAL_REBOOT_AS_BOOTPIN
   debugf("deinit done and waiting for WDT POR reset");

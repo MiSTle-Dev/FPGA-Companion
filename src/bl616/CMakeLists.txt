@@ -57,7 +57,6 @@ target_sources(app PRIVATE
     ../at_wifi.c
     ../puff.c
     ../jtag.c
-    hid_keyboard_template.c
     ../gowin.c
     sdc_direct.c
 )

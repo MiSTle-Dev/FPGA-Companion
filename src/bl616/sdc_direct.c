@@ -9,6 +9,7 @@
 
 #include "bflb_gpio.h"
 #include "board.h"
+#include "fatfs_diskio_register.h"
 #include "sdc_direct.h"
 #include "../mcu_hw.h"
 
