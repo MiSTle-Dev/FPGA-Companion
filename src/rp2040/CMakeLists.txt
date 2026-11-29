@@ -169,7 +169,7 @@ elseif(${BOARD} STREQUAL MINI20K)
    add_custom_command(TARGET ${PROJECT} POST_BUILD COMMAND ${CMAKE_COMMAND} -E cmake_echo_color --cyan "Firmware has been built for Mini20k.")
    target_sources(${PROJECT} PRIVATE sdio.c ../jtag.c ../gowin.c usb_jtag.c)
    target_sources(${PROJECT} PRIVATE usb_descriptors.c)
-   target_sources(${PROJECT} PRIVATE ../pio_jtag.c)
+   target_sources(${PROJECT} PRIVATE pio_jtag.c)
    target_link_libraries(${PROJECT} PRIVATE tinyusb_device)
    pico_generate_pio_header(${PROJECT} ${CMAKE_CURRENT_LIST_DIR}/jtag.pio)
    add_compile_definitions(PICO_MAX_SHARED_IRQ_HANDLERS=8)   # needed for the three additional rocker irqs
