@@ -6,6 +6,7 @@
 #ifdef ENABLE_JTAG
 
 #include "../jtag.h"
+#include "hardware/gpio.h"
 
 static bool jtag_is_active = false;
 
