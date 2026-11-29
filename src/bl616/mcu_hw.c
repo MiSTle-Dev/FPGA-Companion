@@ -1779,7 +1779,6 @@ void mcu_hw_reset(void) {
   usbh_deinitialize(0);
 
   bflb_mtimer_delay_ms(20);
-  hid_keyboard_init(0,  usb_dev->reg_base);
 
   HBN_Set_User_Boot_Config(0); //HAL_REBOOT_AS_BOOTPIN
   debugf("deinit done and waiting for WDT POR reset");
