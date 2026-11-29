@@ -50,7 +50,7 @@ jobs:
       - name: Build RP2040 and RP2350 boards
         if: matrix.family == 'rp2xxx'
         env:
-          RP2XXX_BOARDS: PICO PICO2 WS2040ZERO SH20KLITE DEV20K MSP20K MSP2_20K DEV25K
+          RP2XXX_BOARDS: PICO PICO2 WS2040ZERO SH20KLITE DEV20K MSP20K MSP2_20K DEV25K MINI20K
         run: |
           read -r -a boards <<< "$RP2XXX_BOARDS"
           mkdir -p buildall
