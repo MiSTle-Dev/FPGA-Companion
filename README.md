@@ -1,5 +1,7 @@
 # MiSTle FPGA Companion
 
+[![BL616 and RP2040 / RP2350 build status](https://github.com/MiSTle-Dev/FPGA-Companion/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/MiSTle-Dev/FPGA-Companion/actions/workflows/build.yml?branch=main)
+
 The MiSTle FPGA Companion implements support functions for FPGA-based retro
 computing projects like the [MiSTeryNano
 project](https://github.com/MiSTle-Dev/MiSTeryNano). While the FPGA typically
