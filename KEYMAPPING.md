@@ -127,7 +127,7 @@ may help.
   
 ### Other Keys
 ```Enter```  ```Esc```  ```Back Space```  ```Tab```  ```Space```
-```-```  ```=```  ```[```  ```]```  ```\\```
+```-```  ```=```  ```[```  ```]```  ```\```
 ```;```  ```' ```  ``` ` ```  ```,```  ```.```  ```/```  ```Caps Lock```
 ```Print Scr```  ```Scroll Lock```  ```Pause```  ```Insert```  ```Home```
 ```Page Up```  ```Delete```  ```End```  ```Page Down```  ```Menu```  ```Power```
