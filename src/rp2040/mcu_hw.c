@@ -273,8 +273,16 @@ void mcu_hw_reset(void) {
 #ifdef ENABLE_WIFI
   mcu_hw_wifi_drop();
 #endif
-  watchdog_reboot(0, 0, 10);
-  while(1);
+  // This seems to be not 100% reliable and there are cases
+  // where the "Waiting for watchdog" message is being displayed
+  // but the board does not reboot. Only one of these messages
+  // is printed, so the MCU or at least a timer stops working.
+  printf("WATCHDOG reboot\n");
+  watchdog_reboot(0, 0, 100);
+  while(1) {
+    printf("Waiting for watchdog ...\n");
+    sleep_ms(100);
+  }
 }
 
 #ifndef WS2812_PIN

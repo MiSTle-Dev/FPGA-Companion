@@ -66,6 +66,9 @@
 // ------------------------------------------------------------------
 
 #ifdef ENABLE_JTAG
+#ifdef ENABLE_USB_DEVICE
+#define ENABLE_USB_JTAG
+#endif
 
 #ifdef PICO_RP2350
 // only the rp2350 has the additional PIO needed
