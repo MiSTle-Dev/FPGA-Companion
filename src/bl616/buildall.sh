@@ -29,13 +29,13 @@ for b in "${boards[@]}"; do
         if [ "$b" = "console60k" ]; then
             cp -f bl616_fpga_partner/bl616_fpga_partner_Console.bin "buildall/bl616_fpga_partner_${b}.bin"
         elif [ "$b" = "mega60k" ]; then
-            cp -f bl616_fpga_partner/bl616_fpga_partner_NeoDock.bin "buildall/bl616_fpga_partner_${b}.bin"
+            cp -f bl616_fpga_partner/tang_debugger_neodock_tangdbg-v1.0_full.bin "buildall/bl616_fpga_partner_${b}.bin"
         elif [ "$b" = "mega138kpro" ]; then
-            cp -f bl616_fpga_partner/bl616_fpga_partner_138kproDock.bin "buildall/bl616_fpga_partner_${b}.bin"
+            cp -f bl616_fpga_partner/tang_debugger_mega138kpro_tangdbg-v1.0_full.bin "buildall/bl616_fpga_partner_${b}.bin"
         elif [ "$b" = "primer25k" ]; then
-            cp -f bl616_fpga_partner/bl616_fpga_partner_25kDock.bin "buildall/bl616_fpga_partner_${b}.bin"
+            cp -f bl616_fpga_partner/tang_debugger_primer25k_tangdbg-v1.0_full.bin "buildall/bl616_fpga_partner_${b}.bin"
         elif [ "$b" = "nano20k" ] || [ "$b" = "nano20k_v3923" ]; then
-            cp -f bl616_fpga_partner/bl616_fpga_partner_20kNano.bin "buildall/bl616_fpga_partner_${b}.bin"
+            cp -f bl616_fpga_partner/tang_debugger_nano20k_tangdbg-v1.0_full.bin "buildall/bl616_fpga_partner_${b}.bin"
             cp -f bl616_fpga_partner/bl616_bootloader_0x20000_nano20k_signed.bin "buildall/bl616_bootloader_0x20000_nano20k_signed.bin"
             cp -f bl616_bootloader_0x20000_nano20k_signed_flash_prog_cfg.ini "buildall/flash_nano20k_unconditional.ini"
         fi
