@@ -73,7 +73,7 @@ static const char *hid_keys[] = {
   "\\",         // 31
   "Eur 1",      // 32 backslash on some eur keyboards (near enter)
   ";",          // 33
-  "' ",         // 34
+  "'",          // 34
   "`",          // 35
   ",",          // 36
   ".",          // 37
