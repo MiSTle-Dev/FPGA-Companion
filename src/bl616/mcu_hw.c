@@ -2090,6 +2090,7 @@ void wifi_event_handler(async_input_event_t ev, void *priv)
   switch (code) {
   case CODE_WIFI_ON_INIT_DONE: {
     debugf("[APP] [EVT] %s, CODE_WIFI_ON_INIT_DONE", __func__);
+    wifi_mgmr_scan_filter_hidden_ssid(0);
   } break;
   case CODE_WIFI_ON_MGMR_DONE: {
     debugf("[APP] [EVT] %s, CODE_WIFI_ON_MGMR_DONE", __func__);
@@ -2276,8 +2277,8 @@ void mcu_hw_wifi_scan(void) {
   static wifi_mgmr_scan_params_t config;
   memset(&config, 0, sizeof(wifi_mgmr_scan_params_t));
 
-  /* duration in microseconds for which channel is scanned, default 220000 */
-  config.duration = 220000;
+  /* time per channel in TUs (1 TU = 1024 us), ~220 ms */
+  config.duration = 215;
 
   if (0 != wifi_mgmr_sta_scan(&config)) {
     at_wifi_puts("Scan failed\r\n");
@@ -2546,18 +2547,9 @@ bool mcu_hw_tcp_data(unsigned char byte) {
   return false;  // data has not been processed (we are not connected)
 }
 
+/* The SDK SYSINIT already starts the FreeRTOS scheduler before main() runs,
+   so there is nothing left to start here. */
 void mcu_hw_main_loop(void) {
-  /* Start the tasks and timer running. */  
-  vTaskStartScheduler();
-  
-  /* If all is well, the scheduler will now be running, and the following
-     line will never be reached.  If the following line does execute, then
-     there was insufficient FreeRTOS heap memory available for the Idle and/or
-     timer tasks to be created.  See the memory management section on the
-     FreeRTOS web site for more details on the FreeRTOS heap
-     http://www.freertos.org/a00111.html. */
-
-  for( ;; );
 }
 
 /* ========================================================================= */
@@ -3294,9 +3286,9 @@ void usbh_lwip_eth_input_common(struct netif *netif, uint8_t *buf, uint32_t len)
     }
 }
 
-static void dhcp_timeout(void *arg)
+static void dhcp_timeout(TimerHandle_t xTimer)
 {
-    struct netif *netif = (struct netif *)arg;
+    struct netif *netif = (struct netif *)pvTimerGetTimerID(xTimer);
     struct dhcp *dhcp;
     if (netif_is_up(netif)) {
 

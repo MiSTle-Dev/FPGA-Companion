@@ -37,6 +37,8 @@
 #define SNTP_SERVER_DNS               1
 #define SNTP_GET_SERVERS_FROM_DHCP    1
 #define SNTP_SET_SYSTEM_TIME           sntp_set_system_time
+#include <stdint.h>
+void sntp_set_system_time(uint32_t sec);
 #define MEMP_NUM_SYS_TIMEOUT          (LWIP_NUM_SYS_TIMEOUT_INTERNAL + 2)
 #define SNTP_DEBUG LWIP_DBG_ON
 
