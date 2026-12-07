@@ -9,7 +9,7 @@ on:
 
 jobs:
   build:
-    name: Build ${{ matrix.family }} firmware
+    name: Build ${{ matrix.board }} firmware
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -24,14 +24,30 @@ jobs:
       run:
         shell: bash
         working-directory: ${{ matrix.source }}
+    env:
+      TARGET_BOARD: ${{ matrix.board }}
+      FIRMWARE_FILE: ${{ format('fpga_companion_{0}.{1}', matrix.board, matrix.family == 'bl616' && 'bin' || 'uf2') }}
+      FLASH_CONFIG: ${{ matrix.board == 'm0sdock' && 'flash_m0sdock_cfg.ini' || format('flash_{0}.ini', matrix.board) }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - family: bl616
-            source: src/bl616
-          - family: rp2xxx
-            source: src/rp2040
+          - { board: m0sdock,       family: bl616,  source: src/bl616 }
+          - { board: nano20k,       family: bl616,  source: src/bl616 }
+          - { board: nano20k_v3923, family: bl616,  source: src/bl616 }
+          - { board: console60k,    family: bl616,  source: src/bl616 }
+          - { board: mega60k,       family: bl616,  source: src/bl616 }
+          - { board: mega138kpro,   family: bl616,  source: src/bl616 }
+          - { board: primer25k,     family: bl616,  source: src/bl616 }
+          - { board: PICO,          family: rp2xxx, source: src/rp2040 }
+          - { board: PICO2,         family: rp2xxx, source: src/rp2040 }
+          - { board: WS2040ZERO,    family: rp2xxx, source: src/rp2040 }
+          - { board: SH20KLITE,     family: rp2xxx, source: src/rp2040 }
+          - { board: DEV20K,        family: rp2xxx, source: src/rp2040 }
+          - { board: MSP20K,        family: rp2xxx, source: src/rp2040 }
+          - { board: MSP2_20K,      family: rp2xxx, source: src/rp2040 }
+          - { board: DEV25K,        family: rp2xxx, source: src/rp2040 }
+          - { board: MINI20K,       family: rp2xxx, source: src/rp2040 }
 
     steps:
       - uses: actions/checkout@v7
@@ -43,29 +59,66 @@ jobs:
       - name: Trust the mounted checkout for firmware versioning
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
 
-      - name: Build BL616 boards and prepare flashing files
+      - name: Build BL616 firmware and prepare flashing files
         if: matrix.family == 'bl616'
-        run: ./buildall.sh
+        run: ./buildall.sh "$TARGET_BOARD"
 
-      - name: Build RP2040 and RP2350 boards
+      - name: Build RP2040 or RP2350 firmware
         if: matrix.family == 'rp2xxx'
-        env:
-          RP2XXX_BOARDS: PICO PICO2 WS2040ZERO SH20KLITE DEV20K MSP20K MSP2_20K DEV25K MINI20K
         run: |
-          read -r -a boards <<< "$RP2XXX_BOARDS"
+          cmake -S . -B build -G Ninja -DBOARD="$TARGET_BOARD"
+          cmake --build build
           mkdir -p buildall
-          for board in "${boards[@]}"; do
-            build_dir="build/$board"
-            cmake -S . -B "$build_dir" -G Ninja -DBOARD="$board"
-            cmake --build "$build_dir"
-            cp "$build_dir/fpga_companion.uf2" "buildall/fpga_companion_${board}.uf2"
-          done
+          cp build/fpga_companion.uf2 "buildall/$FIRMWARE_FILE"
 
-      - name: Upload firmware artifact
+      # For unarchived uploads, match the file basename so overwrite works on reruns.
+      - name: Upload firmware
         uses: actions/upload-artifact@v7
         with:
-          name: fpga-companion-${{ matrix.family }}-${{ github.sha }}
-          path: ${{ matrix.source }}/buildall/
+          name: ${{ env.FIRMWARE_FILE }}
+          path: ${{ matrix.source }}/buildall/${{ env.FIRMWARE_FILE }}
+          archive: false
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Upload BL616 flash configuration
+        if: matrix.family == 'bl616'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.FLASH_CONFIG }}
+          path: ${{ matrix.source }}/buildall/${{ env.FLASH_CONFIG }}
+          archive: false
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Upload BL616 partner binary
+        if: matrix.family == 'bl616' && matrix.board != 'm0sdock'
+        uses: actions/upload-artifact@v7
+        with:
+          name: bl616_fpga_partner_${{ matrix.board }}.bin
+          path: ${{ matrix.source }}/buildall/bl616_fpga_partner_${{ matrix.board }}.bin
+          archive: false
+          if-no-files-found: error
+          overwrite: true
+
+      # Both Nano20K variants produce the same two shared files.
+      - name: Upload Nano20K bootloader
+        if: matrix.board == 'nano20k'
+        uses: actions/upload-artifact@v7
+        with:
+          name: bl616_bootloader_0x20000_nano20k_signed.bin
+          path: ${{ matrix.source }}/buildall/bl616_bootloader_0x20000_nano20k_signed.bin
+          archive: false
+          if-no-files-found: error
+          overwrite: true
+
+      - name: Upload Nano20K unconditional flash configuration
+        if: matrix.board == 'nano20k'
+        uses: actions/upload-artifact@v7
+        with:
+          name: flash_nano20k_unconditional.ini
+          path: ${{ matrix.source }}/buildall/flash_nano20k_unconditional.ini
+          archive: false
           if-no-files-found: error
           overwrite: true
 
@@ -77,17 +130,11 @@ jobs:
       contents: write
 
     steps:
-      - name: Download BL616 firmware
+      - name: Download firmware and flashing files
         uses: actions/download-artifact@v8
         with:
-          name: fpga-companion-bl616-${{ github.sha }}
           path: artifacts
-
-      - name: Download RP2xxx firmware
-        uses: actions/download-artifact@v8
-        with:
-          name: fpga-companion-rp2xxx-${{ github.sha }}
-          path: artifacts
+          merge-multiple: true
 
       - name: Attach firmware and flashing files to the published release
         env:
