@@ -33,6 +33,10 @@
 
 #include "board.h"
 
+#ifdef ENABLE_PS2_KBD
+#include "ps2kbd.h"
+#endif
+
 // return info/version strings
 const char *mcu_get_info(int index) {
   static const char *board_name = BOARD_NAME;
@@ -87,6 +91,9 @@ static void pio_usb_task(__attribute__((unused)) void *parms) {
     }
 #ifdef ENABLE_USB_HID
     usb_hid_leds_poll();
+#endif
+#ifdef ENABLE_PS2_KBD
+    ps2kbd_poll();          // PS/2 keyboard on the companion (GP10/GP11)
 #endif
     vTaskDelay(pdMS_TO_TICKS(1));
   }
@@ -208,11 +215,18 @@ void mcu_hw_spi_init(void) {
   gpio_set_dir(SPI_IRQ_PIN, GPIO_IN);
   gpio_pull_up(SPI_IRQ_PIN);
   gpio_add_raw_irq_handler(SPI_IRQ_PIN, irq_handler);  
+
+#ifdef ENABLE_PS2_KBD
+  ps2kbd_init();            // PS/2 keyboard connected directly to the companion
+#endif
 }
 
 // keyboard lights wanted by the core; the USB task sends them to every
 // keyboard that has them (usb_hid_leds_poll() in usb_hid.c)
 void mcu_hw_kbd_leds(uint8_t leds) {
+#ifdef ENABLE_PS2_KBD
+  ps2kbd_core_leds(leds);
+#endif
 #ifdef ENABLE_USB_HID
   usb_hid_kbd_leds(leds);
 #else
