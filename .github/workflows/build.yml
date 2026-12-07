@@ -4,6 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: ['**']
+  pull_request:
   release:
     types: [published]
 
@@ -121,6 +122,56 @@ jobs:
           archive: false
           if-no-files-found: error
           overwrite: true
+
+  comment-artifacts:
+    needs: build
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      pull-requests: write
+    concurrency:
+      group: firmware-comment-${{ github.event.pull_request.number }}
+
+    steps:
+      - name: Create or update firmware comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          pr="repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER"
+          current_head=$(gh api "$pr" --jq '.head.sha')
+          if [[ "$current_head" != "$PR_HEAD_SHA" ]]; then
+            exit 0
+          fi
+
+          marker='<!-- fpga-companion:firmware-artifacts -->'
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          {
+            printf '%s\n\n### Firmware downloads\n\n[Build run](%s)\n\n' "$marker" "$run_url"
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" |
+              jq -sr --arg base "$run_url/artifacts" '
+                [.[].artifacts[] | select(.expired == false)] | sort_by(.name)[] |
+                "- [\(.name)](\($base)/\(.id))"
+              '
+          } > artifact-links.md
+
+          comments="repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments"
+          comment_id=$(gh api --paginate "$comments?per_page=100" |
+            jq -sr --arg marker "$marker" '
+              first(.[][] | select(
+                .user.login == "github-actions[bot]" and
+                (.body | startswith($marker))
+              ) | .id)
+            ')
+
+          if [[ -n "$comment_id" ]]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$comment_id" \
+              -F body=@artifact-links.md >/dev/null
+          else
+            gh api --method POST "$comments" -F body=@artifact-links.md >/dev/null
+          fi
 
   attach-to-release:
     needs: build
