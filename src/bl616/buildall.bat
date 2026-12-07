@@ -6,8 +6,7 @@ if not exist buildall mkdir buildall
 del /Q buildall\*
 
 REM List of boards to build
-set "boards=m0sdock nano20k console60k primer25k mega138kpro mega60k"
-@REM set "boards=m0sdock nano20k console60k mega60k mega138kpro primer25k"
+set "boards=m0sdock nano20k nano20k_v3923 console60k mega60k mega138kpro primer25k"
 
 for %%b in (%boards%) do (
     echo Building for board: %%b
@@ -34,6 +33,12 @@ for %%b in (%boards%) do (
             copy /Y bl616_fpga_partner\bl616_fpga_partner_25kDock.bin buildall\bl616_fpga_partner_%%b.bin
         ) else if "%%b"=="nano20k" (
             copy /Y bl616_fpga_partner\bl616_fpga_partner_20kNano.bin buildall\bl616_fpga_partner_%%b.bin
+            copy /Y bl616_fpga_partner\bl616_bootloader_0x20000_nano20k_signed.bin buildall\bl616_bootloader_0x20000_nano20k_signed.bin
+            copy /Y bl616_bootloader_0x20000_nano20k_signed_flash_prog_cfg.ini buildall\flash_nano20k_unconditional.ini
+        ) else if "%%b"=="nano20k_v3923" (
+            copy /Y bl616_fpga_partner\bl616_fpga_partner_20kNano.bin buildall\bl616_fpga_partner_%%b.bin
+            copy /Y bl616_fpga_partner\bl616_bootloader_0x20000_nano20k_signed.bin buildall\bl616_bootloader_0x20000_nano20k_signed.bin
+            copy /Y bl616_bootloader_0x20000_nano20k_signed_flash_prog_cfg.ini buildall\flash_nano20k_unconditional.ini
         )
         if "%%b"=="m0sdock" ( 
         copy /Y flash_m0sdock_cfg.ini buildall\flash_m0sdock_cfg.ini

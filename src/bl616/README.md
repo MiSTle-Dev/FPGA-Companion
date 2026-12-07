@@ -212,7 +212,7 @@ Set Windows SDK Environment Variable:
 ```text
 Open Start Search, type “env”, and select “Edit the system environment variables”.  
   
-BL_SDK_BASE=%USERPROFILE%\bouffalo_sdk
+set "BL_SDK_BASE=%USERPROFILE:\=/%/bouffalo_sdk"
 ```
 
 Set Windows search PATH for Toolchain:  
