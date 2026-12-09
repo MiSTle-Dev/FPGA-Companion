@@ -197,9 +197,9 @@ The ```SPI_HID_STATUS``` message is currently unused. It will be used to report 
 HID requirements. This may e.g. include the keycode mapping required
 by the core. This currently returns 0x5c and 0x42 in bytes 4 and 5.
 
-The ```SPI_HID_KEYBOARD``` messages are core specific. Currently each message
-consists of one byte only containing the press/release status and the
-row and column of the key inside the keyboard matrix. Typically
+Each ```SPI_HID_KEYBOARD``` message starts with a key code whose high bit
+indicates release. BL616 and RP2040/RP2350 firmware append any PS/2
+Set 2 scan codes for the event in the same SPI transaction. Typically
 the F12 key is not forwarded into the core. Instead the F12 key is
 used to open and close the OSD. While the OSD is visible no keyboard
 data is sent into the core. Instead the keyboard is being used to
