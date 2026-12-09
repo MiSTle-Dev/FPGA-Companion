@@ -187,7 +187,7 @@ The HID target currently supports these commands:
 | value | name | description |
 |---------|-------------|-------------|
 | 0 | ```SPI_HID_STATUS```   | Request status from FPGA |
-| 1 | ```SPI_HID_KEYBOARD``` | Send a keyboard data byte into the FPGA |
+| 1 | ```SPI_HID_KEYBOARD``` | Send a keyboard event into the FPGA |
 | 2 | ```SPI_HID_MOUSE``` | Send a mouse data byte into the FPGA |
 | 3 | ```SPI_HID_JOYSTICK``` | Send a joystick data byte into the FPGA |
 | 4 | ```SPI_HID_GET_DB9``` | Read the DB9 joystick status from the FPGA |
@@ -197,13 +197,15 @@ The ```SPI_HID_STATUS``` message is currently unused. It will be used to report 
 HID requirements. This may e.g. include the keycode mapping required
 by the core. This currently returns 0x5c and 0x42 in bytes 4 and 5.
 
-The ```SPI_HID_KEYBOARD``` messages are core specific. Currently each message
-consists of one byte only containing the press/release status and the
-row and column of the key inside the keyboard matrix. Typically
-the F12 key is not forwarded into the core. Instead the F12 key is
-used to open and close the OSD. While the OSD is visible no keyboard
-data is sent into the core. Instead the keyboard is being used to
-control the OSD.
+Each ```SPI_HID_KEYBOARD``` message starts with the legacy key code.
+Bit 7 marks a release, and modifier codes are `0x68` through `0x6f`.
+BL616 and RP2040/RP2350 firmware append the USB HID usage (or modifier
+index 0 through 7), followed by any PS/2 Set 2 bytes for that event,
+in the same SPI transaction. A Pause release and an unmapped key
+have no Set 2 bytes.
+
+The menu hotkey (F12 by default) opens and closes the OSD. While the
+OSD is visible, keyboard input controls the OSD.
 
 The ```SPI_HID_MOUSE``` messages contain three data bytes. The first
 byte carries the state of the mouse buttons in bits 0 and 1. The

@@ -14,6 +14,9 @@
 
 #include "hid2latin1.h"
 #include "hidkeys.h"
+#ifdef HID_PS2
+#include "ps2helper.h"
+#endif
 
 // ========= keyboard mappings ============
 
@@ -197,27 +200,52 @@ void hid_release_joystick(uint8_t idx) {
   usb_debugf("Releasing joystick %d (map = %02x)", idx, joystick_map);
 }
 
-static void kbd_tx(uint8_t byte) {
+enum {
+  KBD_MODIFIER_ALIAS = 0x68,
+  KBD_MODIFIER_USAGE = 0xe0,
+  KBD_MODIFIER_COUNT = 8
+};
+
+static bool kbd_is_modifier(uint8_t usage) {
+  return usage >= KBD_MODIFIER_USAGE && usage < KBD_MODIFIER_USAGE + KBD_MODIFIER_COUNT;
+}
+
+static uint8_t kbd_legacy_code(uint8_t usage) {
+  return kbd_is_modifier(usage) ? KBD_MODIFIER_ALIAS + usage - KBD_MODIFIER_USAGE : usage;
+}
+
+static void kbd_tx(uint8_t usage, bool pressed) {
+  uint8_t legacy = kbd_legacy_code(usage);
   mcu_hw_spi_begin();
   mcu_hw_spi_tx_u08(SPI_TARGET_HID);
   mcu_hw_spi_tx_u08(SPI_HID_KEYBOARD);
-  mcu_hw_spi_tx_u08(byte);
+  mcu_hw_spi_tx_u08(legacy | (pressed ? 0 : 0x80));
+#ifdef HID_PS2
+  bool modifier = kbd_is_modifier(usage);
+  uint8_t code = modifier ? usage - KBD_MODIFIER_USAGE : usage;
+  mcu_hw_spi_tx_u08(code);
+  ps2_send_scancode(code, modifier, pressed);
+#endif
   mcu_hw_spi_end();
 }
 
+// Configured key mappings use the legacy modifier aliases.
+static void kbd_tx_mapped(uint8_t key, bool pressed) {
+  if(key >= KBD_MODIFIER_ALIAS && key < KBD_MODIFIER_ALIAS + KBD_MODIFIER_COUNT)
+    key += KBD_MODIFIER_USAGE - KBD_MODIFIER_ALIAS;
+  kbd_tx(key, pressed);
+}
+
 static void kbd_tx_modmap(bool make, uint8_t mod) {
-  for(int i=0;i<8;i++) {
+  for(int i=0;i<KBD_MODIFIER_COUNT;i++) {
     if(mod & (1<<i)) {
-      kbd_remap_debugf("MOD %s '%s'", make?"MAKE":"BREAK", hidkeys_get_name(0x68+i));
-      kbd_tx((make?0:0x80)|(0x68+i));
+      kbd_remap_debugf("MOD %s '%s'", make?"MAKE":"BREAK", hidkeys_get_name(KBD_MODIFIER_ALIAS+i));
+      kbd_tx(KBD_MODIFIER_USAGE+i, make);
     }
   }
 }	    
 
-static inline bool is_make(uint8_t a) { return !(a&0x80); }
-static inline uint8_t code(uint8_t a) { return a&0x7f; }
-
-static void kbd_tx_remap(uint8_t byte) {
+static void kbd_tx_remap(uint8_t usage, bool pressed) {
   // Modifier handling is a bit tricky.
 
   // in order to apply key mappings, we need to keep track
@@ -242,17 +270,20 @@ static void kbd_tx_remap(uint8_t byte) {
   // TODO: The modifier map may change while the key is being pressed
   // We need to handle that case as well
   
-  // check if this key is to be remapped
-  // modfier need to be all that the
-  uint8_t from_mod, to_mod, remap = hid_get_key_mapping(code(byte), current_modifier_map, &from_mod, &to_mod);  
+  uint8_t from_mod, to_mod, remap = 0;
+  bool modifier = kbd_is_modifier(usage);
+  // The legacy aliases overlap ordinary HID usages such as F13 through F20.
+  if(pressed && (modifier || usage < KBD_MODIFIER_ALIAS ||
+                 usage >= KBD_MODIFIER_ALIAS + KBD_MODIFIER_COUNT))
+    remap = hid_get_key_mapping(kbd_legacy_code(usage), current_modifier_map, &from_mod, &to_mod);
 
-  if(is_make(byte) && !mapped.from.key && remap) {
+  if(pressed && !mapped.from.key && remap) {
     // pressed key is being remapped while no remapping is in progress
-    mapped.from.key = byte;
+    mapped.from.key = usage;
     mapped.from.mod = from_mod;
     mapped.to.key = remap;
     mapped.to.mod = to_mod;
-    kbd_remap_debugf("KEY MAKE REMAP '%s' to '%s', mod %08b\n", hidkeys_get_name(byte), hidkeys_get_name(mapped.to.key), mapped.from.mod);
+    kbd_remap_debugf("KEY MAKE REMAP '%s' to '%s', mod %08b\n", hidkeys_get_name(kbd_legacy_code(usage)), hidkeys_get_name(mapped.to.key), mapped.from.mod);
 
     // if the map was triggered by a key requiring modifiers, then release
     // all these modfiers before sending the remapped key code
@@ -266,12 +297,12 @@ static void kbd_tx_remap(uint8_t byte) {
     vTaskDelay(pdMS_TO_TICKS(10));
 
     // finally transmit the modified key itself
-    kbd_tx(mapped.to.key);
+    kbd_tx_mapped(mapped.to.key, true);
 
-  } else if(!is_make(byte) && mapped.from.key == code(byte)) {
+  } else if(!pressed && mapped.from.key == usage) {
     // released key is the one that is currently being remapped    
-    kbd_remap_debugf("KEY BREAK REMAP '%s' to '%s'\n", hidkeys_get_name(code(byte)), hidkeys_get_name(mapped.to.key));
-    kbd_tx(0x80 | mapped.to.key);
+    kbd_remap_debugf("KEY BREAK REMAP '%s' to '%s'\n", hidkeys_get_name(kbd_legacy_code(usage)), hidkeys_get_name(mapped.to.key));
+    kbd_tx_mapped(mapped.to.key, false);
 
     // release optional modfiers of the target key
     kbd_tx_modmap(false, mapped.to.mod);
@@ -284,29 +315,30 @@ static void kbd_tx_remap(uint8_t byte) {
     mapped.from.key = mapped.to.key = mapped.from.mod = mapped.to.mod = 0;
   } else {
     // key is neither to be remapped nor the currently remapped one    
-    kbd_remap_debugf("KEY %s '%s'\n", is_make(byte)?"MAKE":"BREAK", hidkeys_get_name(code(byte)));
+    kbd_remap_debugf("KEY %s '%s'\n", pressed?"MAKE":"BREAK", hidkeys_get_name(kbd_legacy_code(usage)));
     
     // keep track of modifiers
-    if(code(byte) >= 0x68) {
-      if(is_make(byte)) current_modifier_map |=  (1<<(code(byte)-0x68));
-      else              current_modifier_map &= ~(1<<(code(byte)-0x68));
+    if(modifier) {
+      uint8_t bit = 1U << (usage - KBD_MODIFIER_USAGE);
+      if(pressed) current_modifier_map |= bit;
+      else        current_modifier_map &= ~bit;
       
       kbd_remap_debugf("MOD MAP %08b\n", current_modifier_map);
       
       // if we are currently remapping and the modifier being release has already
       // been fake released for the mapping, then don't send this release code
-      if(mapped.from.key && (mapped.from.mod & (1<<(code(byte)-0x68)))) {
+      if(mapped.from.key && (mapped.from.mod & bit)) {
 	kbd_remap_debugf("MOD has already been released!\n");
 	
 	// from now on that modifier is not under mapping control anymore
 	// and the user may use it. Thus remove it from the list of modifers
 	// required for the current mapping
-	mapped.from.mod &= ~(1<<(code(byte)-0x68));
+	mapped.from.mod &= ~bit;
       } else
-	kbd_tx(byte);  
+	kbd_tx(usage, pressed);
       
     } else
-      kbd_tx(byte);  
+      kbd_tx(usage, pressed);
   }
 }
 
@@ -324,20 +356,22 @@ void kbd_parse(__attribute__((unused)) const hid_report_t *report, struct hid_kb
   
   // we expect boot mode packets which are exactly 8 bytes long
   if(nbytes != 8) return;
+  // Error usages indicate an invalid report. Keep the last valid key state.
+  for(int i=2;i<8;i++)
+    if(buffer[i] >= 1 && buffer[i] <= 3)
+      return;
   // determine menu hotkey
   int hotkey = inifile_config_get_int("menu", "hotkey", 0x45); // default is f12
   if(!hotkey) hotkey = 0x45;
   // check if modifier have changed
   if((buffer[0] != state->last_report[0]) && !osd_is_visible()) {
     for(int i=0;i<8;i++) {
-      // modifier keys map to key codes 0x68+
-      
       // modifier released?
       if((state->last_report[0] & (1<<i)) && !(buffer[0] & (1<<i)))
-        kbd_tx_remap(0x80 | (i+0x68));
+        kbd_tx_remap(KBD_MODIFIER_USAGE+i, false);
       // modifier pressed?
       if(!(state->last_report[0] & (1<<i)) && (buffer[0] & (1<<i)))
-        kbd_tx_remap(i+0x68);
+        kbd_tx_remap(KBD_MODIFIER_USAGE+i, true);
     }
   }
   
@@ -352,7 +386,7 @@ void kbd_parse(__attribute__((unused)) const hid_report_t *report, struct hid_kb
         // check if the reported key is the OSD activation hotkey
         // and suppress reporting it to the core
         if(state->last_report[2+i] != hotkey)
-          kbd_tx_remap(0x80 | state->last_report[2+i]);
+          kbd_tx_remap(state->last_report[2+i], false);
       } else
 	menu_notify(MENU_EVENT_KEY_RELEASE);
     }
@@ -380,7 +414,7 @@ void kbd_parse(__attribute__((unused)) const hid_report_t *report, struct hid_kb
         msg = MENU_EVENT_BACK;
       else {
         if(!osd_is_visible())
-           kbd_tx_remap(buffer[2+i]);
+           kbd_tx_remap(buffer[2+i], true);
         else {
           // check if cursor up/down or space has been pressed
           if(buffer[2+i] == 0x51) msg = MENU_EVENT_DOWN;
@@ -408,12 +442,12 @@ void kbd_release_all(struct hid_kbd_state_S *state) {
   if(!hotkey) hotkey = 0x45;
   for(int i=0;i<8;i++)
     if(state->last_report[0] & (1<<i))
-      kbd_tx_remap(0x80 | (i+0x68));
+      kbd_tx_remap(KBD_MODIFIER_USAGE+i, false);
 
   // the menu hotkey was never forwarded to the core, so it is not released
   for(int i=2;i<8;i++)
     if(state->last_report[i] && state->last_report[i] != hotkey)
-      kbd_tx_remap(0x80 | state->last_report[i]);
+      kbd_tx_remap(state->last_report[i], false);
 
   memset(state->last_report, 0, sizeof(state->last_report));
 }
@@ -538,8 +572,8 @@ void hid_joystick_push(uint8_t index, uint8_t joy, uint8_t ax, uint8_t ay, uint8
     // if OSD is visible, then process events locally
     menu_joystick_state(joy);
   } else {
-    static int8_t mapped_key = 0;
-    static int8_t mapped_mod = 0;
+    static uint8_t mapped_key = 0;
+    static uint8_t mapped_mod = 0;
     
     // check if the current button combo is mapped
     // to a key code
@@ -554,14 +588,14 @@ void hid_joystick_push(uint8_t index, uint8_t joy, uint8_t ax, uint8_t ay, uint8
 	vTaskDelay(pdMS_TO_TICKS(10));
 
 	usb_debugf("key make '%s'", hidkeys_get_name(key));
-	kbd_tx(key);
+	kbd_tx_mapped(key, true);
 	mapped_key = key;
 	mapped_mod = mod;
       }
     } else {
       if(mapped_key) {
 	usb_debugf("key break '%s'", hidkeys_get_name(mapped_key));
-	kbd_tx(0x80|mapped_key);
+	kbd_tx_mapped(mapped_key, false);
 	mapped_key = 0;
 
 	// break/release all modifiers involved
