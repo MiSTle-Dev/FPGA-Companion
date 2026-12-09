@@ -80,6 +80,7 @@ add_executable(${PROJECT}
 	../sysctrl.c
 	../hidparser.c
 	../hid.c
+	../ps2helper.c
 	../sdc.c
 	../osd_u8g2.c
 	../menu.c
@@ -111,6 +112,7 @@ add_dependencies(${PROJECT} version_h)
 target_include_directories(${PROJECT} PRIVATE ${CMAKE_CURRENT_BINARY_DIR})
 
 target_compile_definitions(${PROJECT} PRIVATE
+        HID_PS2
         PICO_FLASH_ASSUME_CORE1_SAFE=1
         PIO_USB_DP_PIN_DEFAULT=2
         PICO_DEFAULT_PIO_USB_DP_PIN=2

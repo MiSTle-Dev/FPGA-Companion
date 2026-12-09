@@ -39,6 +39,8 @@ sdk_add_link_options(-Wl,--wrap=bflb_console_write)
 # User
 sdk_add_compile_definitions(-DCONFIG_CLI_CMD_ENABLE)
 
+target_compile_definitions(app PRIVATE HID_PS2)
+
 target_sources(app PRIVATE
    	mcu_hw.c
     $ENV{BL_SDK_BASE}/components/net/lwip/lwip/src/apps/sntp/sntp.c
@@ -46,6 +48,7 @@ target_sources(app PRIVATE
     ../telnetd.c
     ../hidparser.c
    	../hid.c
+    ../ps2helper.c
    	../inifile.c
    	../hidkeys.c
    	../menu.c
