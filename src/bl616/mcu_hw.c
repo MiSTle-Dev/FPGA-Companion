@@ -124,8 +124,8 @@
 #include "../jtag.h"
 #include "./sdc_direct.h"
 #define PIN_JTAGSEL  GPIO_PIN_28
-#define PIN_UART_TX  GPIO_PIN_30
-#define PIN_UART_RX  GPIO_PIN_22
+#define PIN_UART_TX  GPIO_PIN_22
+#define PIN_UART_RX  GPIO_PIN_20
 #elif TANG_PRIMER25K
 #warning "Building for TANG_PRIMER25K internal BL616"
 #define BOARD_NAME "Primer25k"
@@ -1949,9 +1949,7 @@ static volatile bool wifi_manager_ready = false;
 static volatile bool wifi_auto_connect_pending = false;
 static bool wifi_auto_connect_started = false;
 
-static char *wifi_ssid = NULL;
-static char *wifi_key = NULL;
-static int s_retry_num = 0;
+static bool wifi_reconnect_enabled = false;
 static QueueHandle_t wifi_event_queue = NULL;
 static uint32_t wifi_reported_ip = 0;
 static void wifi_auto_connect_start_if_ready(void);
@@ -1973,10 +1971,14 @@ static void wifi_auto_connect_task(void *param)
   network_status |= NETWORK_STATUS_WIFI_AUTO;
   debugf("Connecting to WiFi '%s'", ssid);
   if (!mcu_hw_wifi_connect(ssid, key)) {
-    debugf("WiFi auto-connect failed");
-    network_status &= ~NETWORK_STATUS_WIFI_AUTO;
-    wifi_auto_connect_started = false;
-    wifi_auto_connect_start_if_ready();
+    if (wifi_reconnect_enabled) {
+      debugf("WiFi connection pending; SDK will retry in background");
+    } else {
+      debugf("WiFi auto-connect failed");
+      network_status &= ~NETWORK_STATUS_WIFI_AUTO;
+      wifi_auto_connect_started = false;
+      wifi_auto_connect_start_if_ready();
+    }
   }
   vTaskDelete(NULL);
 }
@@ -2018,7 +2020,29 @@ static int wifi_connect_with_network_config(const char *ssid, const char *key)
   params.use_dhcp = network_uses_dhcp();
   params.quick_connect = 1;
 
-  return wifi_mgmr_sta_connect(&params);
+  const wifi_mgmr_sta_reconnect_policy_t policy = {
+    .mode = WIFI_MGMR_STA_RECONNECT_MODE_EXP_BACKOFF,
+    .auth_fail_threshold = WIFI_MGMR_STA_RECONNECT_DEFAULT_AUTH_FAIL_THRESHOLD,
+    .fixed_interval_sec = WIFI_MGMR_STA_RECONNECT_DEFAULT_FIXED_INTERVAL_SEC,
+  };
+  if (wifi_mgmr_sta_reconnect_policy_set(&policy) != 0) {
+    debugf("Failed to configure WiFi reconnect policy");
+    return -1;
+  }
+  if (wifi_mgmr_sta_autoconnect_enable() != 0) {
+    debugf("Failed to enable WiFi automatic reconnection");
+    return -1;
+  }
+
+  int ret = wifi_mgmr_sta_connect(&params);
+  if (ret != 0) {
+    if (wifi_mgmr_sta_autoconnect_disable() != 0)
+      debugf("Failed to disable WiFi automatic reconnection");
+    wifi_reconnect_enabled = false;
+    return ret;
+  }
+  wifi_reconnect_enabled = true;
+  return 0;
 }
 
 void mcu_hw_wifi_auto_connect(void)
@@ -2063,8 +2087,21 @@ static void wifi_lost_ip(void)
   network_status &= ~(NETWORK_STATUS_UP | NETWORK_STATUS_HAS_ADDR |
                       NETWORK_STATUS_TCP_CONNECTED);
   menu_notify_network_disconnected();
-  unsigned char evt = 2;
-  xQueueSendFromISR(wifi_event_queue, &evt, 0);
+}
+
+static void wifi_suspend_reconnect(void)
+{
+  if (!wifi_reconnect_enabled)
+    return;
+
+  if (wifi_mgmr_sta_autoconnect_disable() != 0) {
+    debugf("Failed to suspend WiFi automatic reconnection");
+    return;
+  }
+  wifi_reconnect_enabled = false;
+  wifi_auto_connect_started = false;
+  if (wifi_sta_disconnect() != 0)
+    debugf("Failed to disconnect WiFi while USB Ethernet is active");
 }
 
 static void wifi_ip_monitor(void *arg)
@@ -2072,12 +2109,17 @@ static void wifi_ip_monitor(void *arg)
   (void)arg;
 
   for (;;) {
-    ip4_addr_t ip, gw, mask, dns;
-    wifi_sta_ip4_addr_get(&ip.addr, &mask.addr, &gw.addr, &dns.addr);
-    if (wifi_mgmr_sta_state_get() != 1 || ip4_addr_isany_val(ip)) {
-      wifi_lost_ip();
+    if (active_network_interface == NETWORK_INTERFACE_RTL8152 ||
+        active_network_interface == NETWORK_INTERFACE_ASIX) {
+      wifi_suspend_reconnect();
     } else {
-      wifi_got_ip(&ip, false);
+      ip4_addr_t ip, gw, mask, dns;
+      wifi_sta_ip4_addr_get(&ip.addr, &mask.addr, &gw.addr, &dns.addr);
+      if (wifi_mgmr_sta_state_get() != 1 || ip4_addr_isany_val(ip)) {
+        wifi_lost_ip();
+      } else {
+        wifi_got_ip(&ip, false);
+      }
     }
     vTaskDelay(pdMS_TO_TICKS(500));
   }
@@ -2145,6 +2187,11 @@ void wifi_event_handler(async_input_event_t ev, void *priv)
   case CODE_WIFI_ON_DISCONNECT: {
     debugf("[APP] [EVT] %s, CODE_WIFI_ON_DISCONNECT", __func__);
     wifi_lost_ip();
+    if (wifi_reconnect_enabled)
+      debugf("WiFi disconnected; SDK will retry in background");
+  } break;
+  case CODE_WIFI_ON_SCAN_DONE_CONNECTING: {
+    debugf("[APP] [EVT] %s, CODE_WIFI_ON_SCAN_DONE_CONNECTING", __func__);
   } break;
   case CODE_WIFI_ON_AP_STARTED: {
     debugf("[APP] [EVT] %s, CODE_WIFI_ON_AP_STARTED", __func__);
@@ -2183,48 +2230,25 @@ static void wifi_init(void) {
   xTaskCreate(wifi_ip_monitor, "wifi ip", 1024, NULL, 10, NULL);
 }
 
-static void wait4event(char code, char code2) {
-  char evt = -1;
-  for (int i = 0;i<10*30;i++) {
-    if (code != evt && code2 != evt) {
-      if(xQueueReceive(wifi_event_queue, &evt, pdMS_TO_TICKS(100))) {
-        debugf("event: %d", evt);
+static void wait4event(char code) {
+  TickType_t start = xTaskGetTickCount();
+  while (xTaskGetTickCount() - start < pdMS_TO_TICKS(30000)) {
+    if (code == 4 &&
+        (active_network_interface == NETWORK_INTERFACE_RTL8152 ||
+         active_network_interface == NETWORK_INTERFACE_ASIX))
+      return;
 
-        switch(evt) {
-        case 1:
-          debugf("  -> scan done");
-          break;
-        case 2:
-          debugf("  -> disconnect");
-          if (s_retry_num < 10) {
-            // connect
-            wifi_connect_with_network_config(wifi_ssid, wifi_key);
-            s_retry_num++;
-            debugf("retry to connect to the AP");
-            if (!(network_status & NETWORK_STATUS_WIFI_AUTO))
-              at_wifi_puts(".");
-          } else {
-            if (!(network_status & NETWORK_STATUS_WIFI_AUTO))
-              at_wifi_puts("\r\nConnection failed!\r\n");
-            debugf("finally failed");
-          }	
-          break;
-        case 3:
-          debugf("  -> connect");
-          break;
-        case 4:
-          debugf("  -> got ip");
-          if (!(network_status & NETWORK_STATUS_WIFI_AUTO))
-            at_wifi_puts("\r\nConnected\r\n");
-          break;	
-        case 5:
-          debugf("  -> init done");
-          break;
-        }
-        vTaskDelay(pdMS_TO_TICKS(100));
-      }
+    /* IP state also covers a recovery whose notification was already consumed. */
+    if (code == 4 && active_network_interface == NETWORK_INTERFACE_WIFI &&
+        wifi_reported_ip != 0 && wifi_mgmr_sta_state_get() == 1)
+      return;
+
+    char evt;
+    if (xQueueReceive(wifi_event_queue, &evt, pdMS_TO_TICKS(100))) {
+      debugf("event: %d", evt);
+      if (evt == code && code != 4)
+        return;
     }
- //   debugf("wait done");
   }
 }
 
@@ -2286,7 +2310,7 @@ void mcu_hw_wifi_scan(void) {
   }
 
   at_wifi_puts("Scanning...\r\n"); 
-  wait4event(1, 1);
+  wait4event(1);
 
   if (0 != wifi_mgmr_scan_ap_all(NULL, NULL, wifi_scan_item_cb)) {
     at_wifi_puts("Scan all failed\r\n");
@@ -2343,26 +2367,23 @@ bool mcu_hw_wifi_connect(char *ssid, char *key) {
   
   if (!(network_status & NETWORK_STATUS_WIFI_AUTO))
     at_wifi_puts("WiFI: Connecting...");
-  if(wifi_ssid) free(wifi_ssid);
-  if(wifi_key) free(wifi_key);
-
   if (wifi_mgmr_sta_state_get() == 1) {
-    wifi_sta_disconnect();
+    if (wifi_sta_disconnect() != 0) {
+      debugf("Failed to disconnect previous WiFi connection");
+      return false;
+    }
+    wifi_lost_ip();
   }
 
-  // store ssid/key for retry
-  wifi_ssid = strdup(ssid);
-  wifi_key = strdup(key);
-  
-  s_retry_num = 0;
-  if (0 != wifi_connect_with_network_config(wifi_ssid, wifi_key)) {
+  if (0 != wifi_connect_with_network_config(ssid, key)) {
     debugf("\r\nWiFI: STA failed!");
     if (!(network_status & NETWORK_STATUS_WIFI_AUTO))
       at_wifi_puts("\r\nWiFI: Connection failed!\r\n");
     return false;
   } else {
-    wait4event(4, 4);
-    if (wifi_mgmr_sta_state_get() == 1 && (network_status & NETWORK_STATUS_HAS_ADDR)) {
+    wait4event(4);
+    if (active_network_interface == NETWORK_INTERFACE_WIFI &&
+        wifi_mgmr_sta_state_get() == 1 && (network_status & NETWORK_STATUS_HAS_ADDR)) {
       active_network_interface = NETWORK_INTERFACE_WIFI;
       network_status |= NETWORK_STATUS_TCPIP_INIT | NETWORK_STATUS_WIFI | NETWORK_STATUS_UP | NETWORK_STATUS_HAS_ADDR;
       if (!(network_status & NETWORK_STATUS_WIFI_AUTO)) {
@@ -2370,13 +2391,15 @@ bool mcu_hw_wifi_connect(char *ssid, char *key) {
         wifi_info();
       }
     } else {
-      debugf("\r\nWiFI: Connection failed!");
-      if (!(network_status & NETWORK_STATUS_WIFI_AUTO))
-        at_wifi_puts("\r\nWiFI: Connection failed!\r\n");
-      network_status &= ~(NETWORK_STATUS_UP | NETWORK_STATUS_HAS_ADDR | NETWORK_STATUS_TCP_CONNECTED);
-      if (active_network_interface == NETWORK_INTERFACE_WIFI)
-        active_network_interface = NETWORK_INTERFACE_NONE;
-
+      if (wifi_reconnect_enabled) {
+        debugf("WiFi connection timed out; SDK will retry in background");
+        if (!(network_status & NETWORK_STATUS_WIFI_AUTO))
+          at_wifi_puts("\r\nWiFI: Connection timed out; retrying in background\r\n");
+      } else {
+        debugf("WiFi connection interrupted");
+        if (!(network_status & NETWORK_STATUS_WIFI_AUTO))
+          at_wifi_puts("\r\nWiFI: Connection interrupted\r\n");
+      }
       return false;
       }
     }
@@ -3617,17 +3640,17 @@ void usbh_asix_stop(struct usbh_asix *asix_class)
 //   17 | -        | -           | -             | -             | -            | ModeSel  | -
 //   18 | -        | -           | -             | -             | -            | -        | -
 //   19 | -        | -           | -             | -             | -            | -        | -
-//   20 | TDO      | UART RX     | UART RX       | -             | LED6         | I2C INT  | LED6
+//   20 | TDO      | UART RX     | UART RX       | -             | LED6         | UART RX  | LED6
 //   21 | UART TX  | SDA         | SDA           | USB-C SBU1    | -            | I2C SDA  | -
-//   22 | UART RX  | SCL         | SCL           | UART RX       | UART RX      | UART RX  | UART RX
+//   22 | UART RX  | SCL         | SCL           | UART RX       | UART RX      | UART TX  | UART RX
 //   23 | -        | -           | -             | -             | -            | -        | -
 //   24 | -        | -           | -             | -             | -            | -        | -
 //   25 | -        | -           | -             | -             | -            | -        | -
 //   26 | -        | -           | -             | -             | -            | -        | -
 //   27 | LED1     | -           | MOSI          | SPI IRQn      | SDA          | SPI IRQn | -
 //   28 | LED2     | -           | -             | JTAGSEL       | UART TX      | JTAGSEL  | -
-//   29 | -        | -           | -             | DDC DAT       | -            | -        | -
-//   30 | -        | -           | MISO          | UART TX       | -            | UART TX  | -
+//   29 | -        | -           | -             | DDC DAT       | -            | SDA PLL  | -
+//   30 | -        | -           | MISO          | UART TX       | -            | SCL PLL  | -
 //
 // Notes:
 // - GPIO 13 (NANO20K) and GPIO 10/11/27 (Tang boards) are the default UART pins
