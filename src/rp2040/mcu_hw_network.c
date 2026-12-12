@@ -42,24 +42,25 @@ extern CFG_TUH_MEM_SECTION struct {
 #define NETWORK_STATUS_SNTP_STARTED       (1<<4) // sntp app is running
 #define NETWORK_STATUS_TCP_CONNECTED      (1<<5) // the at wifi tcp connection is established
 #define NETWORK_STATUS_WIFI_AUTO          (1<<6) // wifi started from config file (no serial at-wifi IO)
+#define NETWORK_STATUS_ESP                (1<<7) // esp_wifi adapter on usb is the network interface
 
 static uint8_t network_status = NETWORK_STATUS_UNINITIALIZED;
 static bool asix_unmount_in_progress = false;
 
+#if CFG_TUH_CDC
+#warning "Adding support for serial esp32_wifi dongle"
+#endif
 
 /* ======================================================================= */
 /* ======                   ASIX ethernet                        ========= */
 /* ======================================================================= */
-
-#if CFG_TUH_CDC 
-#define ENABLE_PPP
-#endif
 
 // LWIP network interface
 #include "lwip/etharp.h"
 #include "lwip/netif.h"
 #include "lwip/dhcp.h"
 #include "lwip/apps/sntp.h"
+#include "lwip/tcpip.h"
 
 static err_t netif_asix_output(struct netif *netif, struct pbuf *p) {
   if(network_status == NETWORK_STATUS_UNINITIALIZED) return ERR_OK;
@@ -115,10 +116,7 @@ static void ntp_setup(struct netif *netif) {
     }
   }
 
-  // only request ntp server via dhcp if it has not been set explicitely
-  // and if the interface is ppp as that cannot use dhcp
-  if(!netif || netif->name[0] != 'p' || netif->name[1] != 'p') 
-    sntp_servermode_dhcp(!inifile_config_has("ntp", "ip"));
+  sntp_servermode_dhcp(!inifile_config_has("ntp", "ip"));
 
   // neither config.ini nor DHCP named a server: use the public pool. A server
   // from DHCP later replaces it.
@@ -202,22 +200,18 @@ static void netif_up(struct netif *netif) {
 
   ntp_setup(netif);
     
-  // don't start dhcp on the ppp interface
-  if(netif->name[0] != 'p' || netif->name[1] != 'p')  {
-    // Start DHCP client unless configured not to do so
-    if(inifile_config_get_int("network", "mode", 1) == 1)    
-      dhcp_start(netif);
-    else {
-      // set static network config. Default is 192.168.0.2/24 and gateway 192.168.0.1
-      ip_addr_t ipaddr, netmask, gw;
-      ip_addr_set_ip4_u32(&ipaddr, htonl(inifile_config_get_ip("network", "ip", 0xc0a80002)));
-      ip_addr_set_ip4_u32(&netmask, htonl(inifile_config_get_ip("network", "mask", 0xffffff00)));
-      ip_addr_set_ip4_u32(&gw, htonl(inifile_config_get_ip("network", "gw", 0xc0a80001)));
-      netif_set_addr(netif, &ipaddr, &netmask, &gw);
-      netif_set_static_dns();
-    }
-  } else
-    usb_debugf("Not starting DHCP for PPP");
+  // Start DHCP client unless configured not to do so
+  if(inifile_config_get_int("network", "mode", 1) == 1)    
+    dhcp_start(netif);
+  else {
+    // set static network config. Default is 192.168.0.2/24 and gateway 192.168.0.1
+    ip_addr_t ipaddr, netmask, gw;
+    ip_addr_set_ip4_u32(&ipaddr, htonl(inifile_config_get_ip("network", "ip", 0xc0a80002)));
+    ip_addr_set_ip4_u32(&netmask, htonl(inifile_config_get_ip("network", "mask", 0xffffff00)));
+    ip_addr_set_ip4_u32(&gw, htonl(inifile_config_get_ip("network", "gw", 0xc0a80001)));
+    netif_set_addr(netif, &ipaddr, &netmask, &gw);
+    netif_set_static_dns();
+  }
 }
 
 static void asix_net_register(asixh_interface_t *itf) {
@@ -307,45 +301,6 @@ void tuh_asix_umount_cb(asixh_interface_t *itf) {
   menu_notify(MENU_EVENT_NETWORK_DISCONNECTED);
 }
 
-#ifdef ENABLE_PPP
-
-#include "netif/ppp/ppp.h"
-#include "netif/ppp/pppos.h"
-
-// only one CDC device is supported, so only one PPP device can
-// be detected
-static ppp_pcb *ppp;
-static struct netif ppp_netif;
-
-static void ppp_status_cb(ppp_pcb *pcb, int err_code, void *ctx) {
-  switch (err_code) {
-  case PPPERR_NONE:
-    usb_debugf("PPP Connected");
-    break;
-  case PPPERR_AUTHFAIL:
-    usb_debugf("Authentication Failed");
-    break;
-  default:
-    usb_debugf("PPP Error: %d", err_code);
-  }
-}
-
-static int8_t cdc_idx = -1;
-u32_t ppp_output_cb(ppp_pcb *pcb, const void *data, u32_t len, void *ctx) {
-  // forward data to serial port
-  if(cdc_idx < 0) {
-    usb_debugf("CDC not available");
-    return 0;
-  }
-
-  u32_t res = tuh_cdc_write(cdc_idx, data, len);
-  if(res != len) usb_debugf("tuh_cdc_write(): unexpected result %d != %d", res, len);
-  
-  return res;
-}
-
-#endif
-
 static void asix_net_task(__attribute__((unused)) void *parms) {
   // setup async context exactly like the cyw43 does it
   async_context_t *context = cyw43_arch_async_context();
@@ -357,13 +312,6 @@ static void asix_net_task(__attribute__((unused)) void *parms) {
   lwip_freertos_init(context);
   network_status |= NETWORK_STATUS_TCPIP_INIT;
 
-#ifdef ENABLE_PPP
-  usb_debugf("Initializing PPP over serial");
-
-  // initialize ppp to be used with the esp32_ppp dongle
-  ppp = pppos_create(&ppp_netif, ppp_output_cb, ppp_status_cb, NULL);
-#endif
- 
   vTaskDelete(NULL);
 }  
 
@@ -372,43 +320,714 @@ void mcu_hw_asix_start(void) {
   xTaskCreate(asix_net_task, (char *)"asix_net_task", 2048, NULL, configMAX_PRIORITIES-10, NULL);
 }
   
-#if CFG_TUH_CDC 
-// Invoked when received new data
-void tuh_cdc_rx_cb(uint8_t idx) {
-  static uint8_t buf[128];
+/* ======================================================================= */
+/* ======          esp_wifi serial-to-WiFi bridge on USB          ========= */
+/* ======================================================================= */
 
-  // forward cdc interfaces -> console
-  uint32_t count = tuh_cdc_read(idx, buf, sizeof(buf));
+// An ESP32 running the esp_wifi firmware (esp_wifi), attached via
+// its USB-serial converter (CP210x, CH34x, FTDI or CDC-ACM). The ESP32 passes
+// raw Ethernet frames between the serial link and its WiFi station interface,
+// so it is used much like the ASIX adapter: lwip runs here and owns the IP
+// address, DHCP, ARP etc. A small command channel on the same link handles
+// scanning and connecting. See esp_wifi/README.md for the wire protocol.
+//
+// Who does what:
+// - USB task: decodes the received SLIP frames (tuh_cdc_rx_cb()) and moves
+//   the queued TX data into the CDC FIFO (mcu_hw_esp_wifi_poll()). Only this
+//   task calls tinyusb.
+// - esp_wifi task: handles mount, unmount and the events of the ESP32 and
+//   (un)registers the netif.
+// - any other task: sends commands (scan, connect) and waits for the answer.
 
-  // Forward the data into lwip/ppp
-  pppos_input(ppp, buf, count);
+#if CFG_TUH_CDC
+#include "lwip/tcpip.h"
+#include "stream_buffer.h"
+#include "semphr.h"
+#include "queue.h"
+
+// ---- wire protocol, keep in sync with esp_wifi/main/proto.h ----
+#define ESP_PROTO_VERSION      1
+
+#define ESP_SLIP_END           0xC0
+#define ESP_SLIP_ESC           0xDB
+#define ESP_SLIP_ESC_END       0xDC
+#define ESP_SLIP_ESC_ESC       0xDD
+
+#define ESP_ETH_MIN            14
+#define ESP_ETH_MAX            1514
+#define ESP_PAYLOAD_MAX        ESP_ETH_MAX
+#define ESP_FRAME_MAX          (1 + ESP_PAYLOAD_MAX + 2)   // type, payload, crc
+
+#define ESP_FT_ETH             0x00  // both directions: raw Ethernet II frame
+#define ESP_FT_CMD             0x01  // host -> ESP: cmd(1) tag(1) args
+#define ESP_FT_RSP             0x02  // ESP -> host: cmd(1) tag(1) status(1) data
+#define ESP_FT_EVT             0x03  // ESP -> host: evt(1) data
+
+#define ESP_CMD_GET_INFO       0x01
+#define ESP_CMD_GET_STATUS     0x02
+#define ESP_CMD_SCAN           0x03
+#define ESP_CMD_CONNECT        0x04
+#define ESP_CMD_DISCONNECT     0x05
+
+#define ESP_ST_OK              0x00
+#define ESP_ST_ERR_INVALID     0x01
+#define ESP_ST_ERR_BUSY        0x02
+#define ESP_ST_GONE            0xff  // local: the adapter was unplugged
+
+#define ESP_EVT_BOOT           0x01  // proto_version(1) mac(6)
+#define ESP_EVT_LINK_UP        0x02  // bssid(6) channel(1) ssid_len(1) ssid
+#define ESP_EVT_LINK_DOWN      0x03  // reason(1)
+
+#define ESP_STATE_CONNECTED    2
+
+// ---- local setup ----
+#define ESP_CMD_ARGS_MAX       (1 + 1 + 32 + 1 + 64)   // CONNECT: flags, ssid, pass
+#define ESP_TX_STREAM_SIZE     4096   // SLIP encoded frames waiting for the USB task
+#define ESP_EVT_QUEUE_LEN      8
+
+// requests to the esp_wifi task, besides the ESP_EVT_* events of the ESP32
+#define ESP_EV_MOUNT           0x81
+#define ESP_EV_UMOUNT          0x82
+#define ESP_EV_SCAN            0x83   // mcu_hw_wifi_scan_start()
+
+typedef struct {
+  uint8_t type;
+  uint8_t reason;     // ESP_EVT_LINK_DOWN
+  uint8_t mac[6];     // ESP_EVT_BOOT
+} esp_event_t;
+
+// RAM is tight, so the large buffers are allocated from the FreeRTOS heap
+// once the first adapter is plugged in
+static struct {
+  volatile int8_t idx;           // cdc interface index, -1 if none
+  volatile bool registered;      // netif is registered with lwip
+  bool autoconnect;              // connect as set in config.ini once it's read
+  bool attach_reset;             // a reset has been tried to wake the ESP32 up
+  volatile uint8_t reset_state;  // ESP32 reset via DTR/RTS, run by the USB task
+  TickType_t reset_tick;
+  volatile uint32_t link_ups;    // number of LINK_UP events
+  struct netif netif;
+  uint8_t mac[6];
+
+  // SLIP decoder, USB task only
+  uint8_t *rx_buf;
+  uint16_t rx_len;
+  bool rx_esc, rx_bad;
+
+  // TX: any task SLIP encodes complete frames into tx_stream, the USB task
+  // moves them into the CDC FIFO
+  StreamBufferHandle_t tx_stream;
+  SemaphoreHandle_t tx_mutex;
+
+  // commands, one at a time
+  SemaphoreHandle_t cmd_mutex;
+  SemaphoreHandle_t rsp_sem;
+  uint8_t tag;
+  volatile int16_t rsp_tag;      // tag of the awaited response, -1 if none
+  uint8_t rsp_status;
+  uint8_t *rsp_buf;
+  uint16_t rsp_max, rsp_len;
+
+  QueueHandle_t evt_queue;
+  mcu_hw_wifi_scan_cb_func scan_cb;
+} esp = { .idx = -1, .rsp_tag = -1 };
+
+static inline bool esp_active(void) {
+  return network_status & NETWORK_STATUS_ESP;
 }
 
-static void process_line_state_cb(tuh_xfer_t *xfer) {
-  usb_debugf("process_line_state_cb(%d)", xfer->user_data);
+// CRC-16/CCITT-FALSE, the crc of each frame
+static uint16_t esp_crc16(uint16_t crc, uint8_t b) {
+  crc ^= b << 8;
+  for(int i=0;i<8;i++)
+    crc = (crc & 0x8000) ? (crc << 1) ^ 0x1021 : crc << 1;
+  return crc;
+}
 
-  // on esp32: RTS -> EN (reset)
-  //           DTR -> GPIO0  
-  usb_debugf("DTR (GPIO0): %d", tuh_cdc_get_dtr(cdc_idx));
-  usb_debugf("RTS (EN): %d", tuh_cdc_get_rts(cdc_idx));
-    
-  vTaskDelay(pdMS_TO_TICKS(10));
-    
-  // DTR = bit 0, RTS = bit 1
-  if(xfer->user_data == 0)
-    tuh_cdc_set_rts(cdc_idx, 0, process_line_state_cb, 0x1);
-  if(xfer->user_data == 1)
-    tuh_cdc_set_rts(cdc_idx, 1, process_line_state_cb, 0x2);
-  if(xfer->user_data == 2) {  
-    ppp_connect(ppp, 0); // `0` for no holdoff delay
-    ppp_set_usepeerdns(ppp, 1);
+/* ---------------------------- SLIP transmit ---------------------------- */
 
-    netif_up(&ppp_netif);
+typedef struct {
+  bool write;         // false: only count the encoded size
+  uint32_t len;       // the encoded size when counting
+  uint16_t crc;
+  uint8_t fill;
+  uint8_t buf[64];
+} esp_slip_tx_t;
+
+static void esp_tx_raw(esp_slip_tx_t *s, uint8_t b) {
+  if(!s->write) { s->len++; return; }
+
+  s->buf[s->fill++] = b;
+  if(s->fill == sizeof(s->buf)) {
+    xStreamBufferSend(esp.tx_stream, s->buf, s->fill, 0);
+    s->fill = 0;
   }
 }
 
+static void esp_tx_data(esp_slip_tx_t *s, const uint8_t *data, uint16_t len, bool crc) {
+  while(len--) {
+    uint8_t b = *data++;
+    if(crc && s->write) s->crc = esp_crc16(s->crc, b);
+
+    if(b == ESP_SLIP_END)      { esp_tx_raw(s, ESP_SLIP_ESC); b = ESP_SLIP_ESC_END; }
+    else if(b == ESP_SLIP_ESC) { esp_tx_raw(s, ESP_SLIP_ESC); b = ESP_SLIP_ESC_ESC; }
+    esp_tx_raw(s, b);
+  }
+}
+
+// a frame is: END type hdr pbuf-data crc16(big endian) END
+static void esp_tx_frame(esp_slip_tx_t *s, uint8_t type, const uint8_t *hdr, uint16_t hlen, struct pbuf *p) {
+  s->crc = 0xffff;
+  esp_tx_raw(s, ESP_SLIP_END);     // the leading END flushes line noise
+  esp_tx_data(s, &type, 1, true);
+  if(hlen) esp_tx_data(s, hdr, hlen, true);
+  for(struct pbuf *q = p; q; q = q->next) {
+    esp_tx_data(s, q->payload, q->len, true);
+    if(q->len == q->tot_len) break;  // last pbuf of this packet
+  }
+
+  if(s->write) {
+    uint8_t crc[2] = { s->crc >> 8, s->crc & 0xff };
+    esp_tx_data(s, crc, 2, false);
+  } else
+    s->len += 4;                     // the crc, both bytes may need escaping
+
+  esp_tx_raw(s, ESP_SLIP_END);
+  if(s->write && s->fill)
+    xStreamBufferSend(esp.tx_stream, s->buf, s->fill, 0);
+}
+
+// Queues a frame for the USB task. Only complete frames are queued: if there
+// is no room within the wait time the frame is dropped.
+static bool esp_send(uint8_t type, const uint8_t *hdr, uint16_t hlen, struct pbuf *p, TickType_t wait) {
+  if(esp.idx < 0 || !esp.tx_stream) return false;
+
+  TickType_t start = xTaskGetTickCount();
+  if(xSemaphoreTake(esp.tx_mutex, wait) != pdTRUE) return false;
+
+  esp_slip_tx_t s = { .write = false };
+  esp_tx_frame(&s, type, hdr, hlen, p);
+
+  // tx_mutex keeps other writers out, and the USB task only makes room
+  while(xStreamBufferSpacesAvailable(esp.tx_stream) < s.len) {
+    if(esp.idx < 0 || xTaskGetTickCount() - start >= wait) {
+      xSemaphoreGive(esp.tx_mutex);
+      return false;
+    }
+    vTaskDelay(1);
+  }
+
+  s.write = true;
+  esp_tx_frame(&s, type, hdr, hlen, p);
+  xSemaphoreGive(esp.tx_mutex);
+  return true;
+}
+
+// lwip netif output, called with the tcpip core lock held
+static err_t esp_netif_output(struct netif *netif, struct pbuf *p) {
+  if(p->tot_len < ESP_ETH_MIN || p->tot_len > ESP_ETH_MAX)
+    return ERR_IF;
+
+  // the ESP32 drops everything while it's not connected anyway
+  if(!netif_is_link_up(netif))
+    return ERR_OK;
+
+  // never block lwip: drop the frame if the link is congested, like any
+  // NIC does. TCP will resend it
+  esp_send(ESP_FT_ETH, NULL, 0, p, 0);
+  return ERR_OK;
+}
+
+static err_t esp_netif_init(struct netif *netif) {
+  netif->linkoutput = esp_netif_output;
+  netif->output     = etharp_output;
+  netif->mtu        = 1500;
+  netif->flags      = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET | NETIF_FLAG_IGMP | NETIF_FLAG_MLD6;
+
+  // an 802.11 station can only send under its own MAC, so the netif uses
+  // the one of the ESP32
+  memcpy(netif->hwaddr, esp.mac, ETH_HWADDR_LEN);
+  netif->hwaddr_len = ETH_HWADDR_LEN;
+
+  return ERR_OK;
+}
+
+/* ----------------------------- USB task -------------------------------- */
+
+static void esp_rx_frame(const uint8_t *f, uint16_t len) {
+  uint16_t crc = 0xffff;
+  for(int i=0;i<len-2;i++) crc = esp_crc16(crc, f[i]);
+  if(crc != ((f[len-2] << 8) | f[len-1]))
+    return;     // corrupted, or e.g. the ESP32 boot ROM text
+
+  const uint8_t *p = f + 1;
+  uint16_t plen = len - 3;
+
+  switch(f[0]) {
+  case ESP_FT_ETH:
+    if(plen >= ESP_ETH_MIN && esp.registered) {
+      struct pbuf *pb = pbuf_alloc(PBUF_RAW, plen, PBUF_POOL);
+      if(pb) {
+        pbuf_take(pb, p, plen);
+        // netif.input is tcpip_input(), which is safe from any task
+        if(esp.netif.input(pb, &esp.netif) != ERR_OK)
+          pbuf_free(pb);
+      }
+    }
+    break;
+
+  case ESP_FT_RSP:
+    if(plen >= 3) {
+      bool done = false;
+      taskENTER_CRITICAL();
+      if(esp.rsp_tag == p[1]) {
+        esp.rsp_status = p[2];
+        esp.rsp_len = (plen - 3 < esp.rsp_max) ? plen - 3 : esp.rsp_max;
+        if(esp.rsp_len) memcpy(esp.rsp_buf, p + 3, esp.rsp_len);
+        esp.rsp_tag = -1;
+        done = true;
+      }
+      taskEXIT_CRITICAL();
+      if(done) xSemaphoreGive(esp.rsp_sem);
+    }
+    break;
+
+  case ESP_FT_EVT:
+    if(plen >= 1) {
+      esp_event_t ev = { .type = p[0] };
+      if(ev.type == ESP_EVT_BOOT && plen >= 8)       memcpy(ev.mac, p + 2, 6);
+      if(ev.type == ESP_EVT_LINK_DOWN && plen >= 2)  ev.reason = p[1];
+      xQueueSend(esp.evt_queue, &ev, 0);
+    }
+    break;
+  }
+}
+
+static void esp_rx_byte(uint8_t b) {
+  if(b == ESP_SLIP_END) {
+    if(!esp.rx_bad && esp.rx_len >= 3)
+      esp_rx_frame(esp.rx_buf, esp.rx_len);
+    esp.rx_len = 0;
+    esp.rx_esc = esp.rx_bad = false;
+    return;
+  }
+  if(esp.rx_bad) return;    // skip to the next END
+
+  if(esp.rx_esc) {
+    esp.rx_esc = false;
+    if(b == ESP_SLIP_ESC_END)      b = ESP_SLIP_END;
+    else if(b == ESP_SLIP_ESC_ESC) b = ESP_SLIP_ESC;
+    else { esp.rx_bad = true; return; }
+  } else if(b == ESP_SLIP_ESC) {
+    esp.rx_esc = true;
+    return;
+  }
+
+  if(esp.rx_len >= ESP_FRAME_MAX) { esp.rx_bad = true; return; }
+  esp.rx_buf[esp.rx_len++] = b;
+}
+
+// Invoked when received new data
+void tuh_cdc_rx_cb(uint8_t idx) {
+  uint8_t buf[64];
+  uint32_t n;
+
+  while((n = tuh_cdc_read(idx, buf, sizeof(buf))) > 0)
+    if(idx == esp.idx)
+      for(uint32_t i=0;i<n;i++)
+        esp_rx_byte(buf[i]);
+}
+
+static void esp_line_state_cb(__attribute__((unused)) tuh_xfer_t *xfer) { }
+
+// Resets the ESP32 via the usual auto reset circuit of the ESP32 boards:
+// RTS asserted alone pulls EN low, both asserted keep EN and GPIO0 high.
+static void esp_reset_poll(uint8_t idx) {
+  switch(esp.reset_state) {
+  case 1:   // EN low
+    if(tuh_cdc_set_control_line_state(idx, CDC_CONTROL_LINE_STATE_RTS, esp_line_state_cb, 0)) {
+      esp.reset_tick = xTaskGetTickCount();
+      esp.reset_state = 2;
+    }
+    break;
+
+  case 2:   // EN high again after 100ms, GPIO0 high: normal boot
+    if(xTaskGetTickCount() - esp.reset_tick >= pdMS_TO_TICKS(100) &&
+       tuh_cdc_set_control_line_state(idx, CDC_CONTROL_LINE_STATE_DTR | CDC_CONTROL_LINE_STATE_RTS,
+                                      esp_line_state_cb, 0))
+      esp.reset_state = 0;
+    break;
+  }
+}
+
+// called frequently from the USB task
+void mcu_hw_esp_wifi_poll(void) {
+  int8_t idx = esp.idx;
+  if(idx < 0) return;
+
+  if(esp.reset_state) esp_reset_poll(idx);
+
+  if(xStreamBufferIsEmpty(esp.tx_stream)) return;
+
+  uint32_t avail = tuh_cdc_write_available(idx);
+  bool written = false;
+  while(avail) {
+    uint8_t buf[64];
+    size_t n = xStreamBufferReceive(esp.tx_stream, buf, avail < sizeof(buf) ? avail : sizeof(buf), 0);
+    if(!n) break;
+    tuh_cdc_write(idx, buf, n);
+    avail -= n;
+    written = true;
+  }
+  // tinyusb sends the rest of the FIFO once this transfer is done
+  if(written) tuh_cdc_write_flush(idx);
+}
+
+/* ----------------------------- commands -------------------------------- */
+
+// Sends a command and waits for the response. Returns the status of the
+// response or -1 if there was none. Up to rsp_max bytes of the response data
+// are copied to rsp and their number to *rsp_len. Never call this from the
+// USB task, which delivers the response.
+static int esp_command(uint8_t cmd, const uint8_t *args, uint16_t alen,
+                       uint8_t *rsp, uint16_t rsp_max, uint16_t *rsp_len, uint32_t timeout_ms) {
+  if(rsp_len) *rsp_len = 0;
+  if(esp.idx < 0 || !esp.cmd_mutex || alen > ESP_CMD_ARGS_MAX) return -1;
+
+  // a scan holds this for some seconds
+  if(xSemaphoreTake(esp.cmd_mutex, pdMS_TO_TICKS(20000)) != pdTRUE) return -1;
+
+  uint8_t hdr[2 + ESP_CMD_ARGS_MAX];
+  hdr[0] = cmd;
+  hdr[1] = ++esp.tag;
+  if(alen) memcpy(hdr + 2, args, alen);
+
+  xSemaphoreTake(esp.rsp_sem, 0);    // a late answer to an earlier command
+  taskENTER_CRITICAL();
+  esp.rsp_buf = rsp;
+  esp.rsp_max = rsp ? rsp_max : 0;
+  esp.rsp_len = 0;
+  esp.rsp_tag = hdr[1];
+  taskEXIT_CRITICAL();
+
+  int ret = -1;
+  if(esp_send(ESP_FT_CMD, hdr, alen + 2, NULL, pdMS_TO_TICKS(1000)) &&
+     xSemaphoreTake(esp.rsp_sem, pdMS_TO_TICKS(timeout_ms)) == pdTRUE)
+    ret = esp.rsp_status;
+
+  taskENTER_CRITICAL();
+  esp.rsp_tag = -1;                  // ignore an answer after the timeout
+  taskEXIT_CRITICAL();
+
+  if(rsp_len && ret >= 0) *rsp_len = esp.rsp_len;
+  xSemaphoreGive(esp.cmd_mutex);
+  return ret;
+}
+
+// returns the link state of the ESP32 or -1, ssid (33 bytes) if connected
+static int esp_get_status(char *ssid) {
+  uint8_t s[48];
+  uint16_t len;
+  ssid[0] = '\0';
+
+  if(esp_command(ESP_CMD_GET_STATUS, NULL, 0, s, sizeof(s), &len, 2000) != ESP_ST_OK || len < 1)
+    return -1;
+
+  // state(1) bssid(6) channel(1) rssi(1) authmode(1) ssid_len(1) ssid last_reason(1)
+  if(s[0] == ESP_STATE_CONNECTED && len >= 11 && s[10] <= 32 && len >= 11 + s[10]) {
+    memcpy(ssid, s + 11, s[10]);
+    ssid[s[10]] = '\0';
+  }
+  return s[0];
+}
+
+static int esp_connect_start(const char *ssid, const char *key) {
+  size_t slen = strlen(ssid), klen = strlen(key);
+  if(!slen || slen > 32 || klen > 64) return ESP_ST_ERR_INVALID;
+
+  uint8_t args[ESP_CMD_ARGS_MAX];
+  args[0] = 0;   // don't store in the ESP32's flash, config.ini is the setup
+  args[1] = slen;
+  memcpy(args + 2, ssid, slen);
+  args[2 + slen] = klen;
+  memcpy(args + 3 + slen, key, klen);
+
+  return esp_command(ESP_CMD_CONNECT, args, 3 + slen + klen, NULL, 0, NULL, 2000);
+}
+
+static void esp_disconnect(void) {
+  uint8_t flags = 0;   // keep credentials stored in the ESP32, if any
+  esp_command(ESP_CMD_DISCONNECT, &flags, 1, NULL, 0, NULL, 2000);
+}
+
+static const char *esp_auth_str(uint8_t mode) {
+  // esp-idf wifi_auth_mode_t
+  static const char *names[] = {
+    "OPEN", "WEP", "WPA PSK", "WPA2 PSK", "WPA WPA2 PSK", "ENTERPRISE",
+    "WPA3 PSK", "WPA2 WPA3 PSK", "WAPI", "OWE" };
+  return (mode < sizeof(names)/sizeof(names[0])) ? names[mode] : "<unknown>";
+}
+
+// Scans for networks. The results are passed to cb or, without cb, printed
+// to the AT interface
+static bool esp_scan(mcu_hw_wifi_scan_cb_func cb) {
+  uint8_t *buf = pvPortMalloc(ESP_PAYLOAD_MAX);
+  if(!buf) return false;
+
+  uint16_t len;
+  if(esp_command(ESP_CMD_SCAN, NULL, 0, buf, ESP_PAYLOAD_MAX, &len, 15000) != ESP_ST_OK || len < 1) {
+    vPortFree(buf);
+    return false;
+  }
+
+  // count(1), count * { bssid(6) channel(1) rssi(1) authmode(1) ssid_len(1) ssid }
+  uint16_t n = 1;
+  for(int i=0; i<buf[0] && n + 10 <= len; i++) {
+    uint8_t slen = buf[n+9];
+    if(slen > 32 || n + 10 + slen > len) break;
+
+    const char *ssid = (const char*)buf + n + 10;
+    int rssi = (int8_t)buf[n+7];
+    debugf("ssid: %.*s rssi: %d chan: %d sec: %u", slen, ssid, rssi, buf[n+6], buf[n+8]);
+
+    if(cb) {
+      // it's up to the callee to free this
+      mcu_hw_scan_result_t *res = pvPortMalloc(sizeof(mcu_hw_scan_result_t));
+      char *s = pvPortMalloc(slen + 1);
+      if(res && s) {
+        memcpy(s, ssid, slen);
+        s[slen] = '\0';
+        res->ssid = s;
+        res->next = NULL;
+        cb(res);
+      } else {
+        vPortFree(res);
+        vPortFree(s);
+      }
+    } else {
+      char str[74];
+      snprintf(str, sizeof(str), "SSID %.*s, RSSI %d, CH %d, %s\r\n",
+               slen, ssid, rssi, buf[n+6], esp_auth_str(buf[n+8]));
+      at_wifi_puts(str);
+    }
+    n += 10 + slen;
+  }
+
+  vPortFree(buf);
+  return true;
+}
+
+/* --------------------------- esp_wifi task ----------------------------- */
+
+static void esp_set_link(bool up) {
+  if(!esp.registered) return;
+
+  // netif_link_callback() follows and updates network_status
+  LOCK_TCPIP_CORE();
+  if(up) netif_set_link_up(&esp.netif);
+  else   netif_set_link_down(&esp.netif);
+  UNLOCK_TCPIP_CORE();
+}
+
+static void esp_detach(void) {
+  esp.autoconnect = false;
+  if(!esp.registered) return;
+
+  debugf("ESP: removing network interface");
+  esp.registered = false;
+
+  LOCK_TCPIP_CORE();
+  asix_unmount_in_progress = true;   // a single notification follows below
+  netif_set_down(&esp.netif);
+  dhcp_cleanup(&esp.netif);
+  netif_remove(&esp.netif);
+  asix_unmount_in_progress = false;
+  UNLOCK_TCPIP_CORE();
+
+  network_status &= ~(NETWORK_STATUS_ESP | NETWORK_STATUS_UP | NETWORK_STATUS_HAS_ADDR);
+  menu_notify(MENU_EVENT_NETWORK_DISCONNECTED);
+}
+
+static void esp_attach(void) {
+  if(esp.idx < 0 || esp.registered) return;
+
+  // the adapter may be found before lwip is running
+  for(int i=0;i<50 && !(network_status & NETWORK_STATUS_TCPIP_INIT);i++)
+    vTaskDelay(pdMS_TO_TICKS(100));
+
+  if(!(network_status & NETWORK_STATUS_TCPIP_INIT)) {
+    debugf("ESP: ignored since TCP stack is not initialized");
+    return;
+  }
+
+  // like the ASIX: not used if the onboard wifi is already connected
+  if((network_status & NETWORK_STATUS_UP) && (network_status & NETWORK_STATUS_WIFI)) {
+    debugf("ESP: ignored since WIFI is connected");
+    return;
+  }
+
+  // GET_INFO: proto_version(1) mac(6) max_eth(2) fw_version(string)
+  uint8_t info[48];
+  uint16_t len = 0;
+  int st = -1;
+  for(int i=0;i<3 && st != ESP_ST_OK && esp.idx >= 0;i++)
+    st = esp_command(ESP_CMD_GET_INFO, NULL, 0, info, sizeof(info)-1, &len, 1000);
+
+  if(st != ESP_ST_OK || len < 9) {
+    if(esp.idx >= 0 && !esp.attach_reset) {
+      // e.g. it's still in the boot loader. Its BOOT event retries
+      debugf("ESP: no answer, resetting it");
+      esp.attach_reset = true;
+      esp.reset_state = 1;
+    } else
+      debugf("ESP: no answer, does it run the esp_wifi firmware?");
+    return;
+  }
+
+  info[len] = '\0';
+  if(info[0] != ESP_PROTO_VERSION) {
+    debugf("ESP: unsupported protocol version %d", info[0]);
+    return;
+  }
+
+  memcpy(esp.mac, info+1, 6);
+  debugf("ESP: firmware '%s', MAC %02x:%02x:%02x:%02x:%02x:%02x", (char*)info+9,
+         esp.mac[0], esp.mac[1], esp.mac[2], esp.mac[3], esp.mac[4], esp.mac[5]);
+
+  // like the ASIX: the onboard wifi isn't used for the rest of this session
+  network_status &= ~NETWORK_STATUS_WIFI;
+
+  LOCK_TCPIP_CORE();
+  netif_add(&esp.netif, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4, NULL,
+            esp_netif_init, tcpip_input);
+  esp.netif.name[0] = 'w';
+  esp.netif.name[1] = 'e';
+  netif_up(&esp.netif);
+  UNLOCK_TCPIP_CORE();
+
+  esp.registered = true;
+  network_status |= NETWORK_STATUS_ESP;
+
+  // the ESP32 keeps its connection while this side reboots
+  char ssid[33];
+  if(esp_get_status(ssid) == ESP_STATE_CONNECTED) {
+    debugf("ESP: is connected to '%s'", ssid);
+    esp_set_link(true);
+  }
+
+  esp.autoconnect = true;
+}
+
+// connect as set in config.ini, the ESP32 retries in the background
+static void esp_autoconnect(void) {
+  if(!inifile_config_has("wifi", "ssid") || !inifile_config_has("wifi", "pass")) {
+    debugf("ESP: No WiFi setup");
+    return;
+  }
+
+  char *ssid = inifile_config_get_str("wifi", "ssid");
+
+  // CONNECT drops the link first, so don't reconnect needlessly
+  char cur[33];
+  if(esp_get_status(cur) == ESP_STATE_CONNECTED && !strcmp(cur, ssid)) {
+    debugf("ESP: already connected to '%s'", ssid);
+    return;
+  }
+
+  debugf("ESP: connecting to WiFi '%s'", ssid);
+  if(esp_connect_start(ssid, inifile_config_get_str("wifi", "pass")) != ESP_ST_OK)
+    debugf("ESP: connect failed");
+}
+
+static void esp_wifi_task(__attribute__((unused)) void *parms) {
+  esp_event_t ev;
+
+  for(;;) {
+    if(xQueueReceive(esp.evt_queue, &ev, pdMS_TO_TICKS(500)) == pdTRUE) {
+      switch(ev.type) {
+      case ESP_EV_MOUNT:
+        esp_detach();          // the old one, if unplugged and replugged quickly
+        esp.attach_reset = false;
+        esp_attach();
+        break;
+
+      case ESP_EV_UMOUNT:
+        esp_detach();
+        break;
+
+      case ESP_EV_SCAN:
+        if(!esp_scan(esp.scan_cb))
+          debugf("ESP: scan failed");
+        break;
+
+      case ESP_EVT_BOOT:
+        debugf("ESP: booted");
+        if(!esp.registered)
+          esp_attach();
+        else {
+          // it has been reset and is not connected anymore
+          esp_set_link(false);
+          esp.autoconnect = true;
+        }
+        break;
+
+      case ESP_EVT_LINK_UP:
+        debugf("ESP: link up");
+        esp_set_link(true);
+        esp.link_ups++;
+        break;
+
+      case ESP_EVT_LINK_DOWN:
+        debugf("ESP: link down, reason %d", ev.reason);
+        esp_set_link(false);
+        break;
+      }
+    }
+
+    // an UMOUNT event may have been lost if the queue was full
+    if(esp.idx < 0 && esp.registered)
+      esp_detach();
+
+    // all pending events have been handled (e.g. a BOOT right after the
+    // MOUNT) and config.ini has been read: connect as configured there
+    if(esp.registered && esp.autoconnect && inifile_config_is_read() &&
+       !uxQueueMessagesWaiting(esp.evt_queue)) {
+      esp.autoconnect = false;
+      esp_autoconnect();
+    }
+  }
+}
+
+// runs in the USB task on the first mount
+static bool esp_init(void) {
+  if(esp.evt_queue) return true;
+
+  esp.rx_buf    = pvPortMalloc(ESP_FRAME_MAX);
+  esp.tx_stream = xStreamBufferCreate(ESP_TX_STREAM_SIZE, 1);
+  esp.tx_mutex  = xSemaphoreCreateMutex();
+  esp.cmd_mutex = xSemaphoreCreateMutex();
+  esp.rsp_sem   = xSemaphoreCreateBinary();
+  esp.evt_queue = xQueueCreate(ESP_EVT_QUEUE_LEN, sizeof(esp_event_t));
+
+  if(esp.rx_buf && esp.tx_stream && esp.tx_mutex && esp.cmd_mutex && esp.rsp_sem && esp.evt_queue &&
+     xTaskCreate(esp_wifi_task, "esp_wifi", 1024, NULL, configMAX_PRIORITIES-10, NULL) == pdPASS)
+    return true;
+
+  usb_debugf("ESP: out of memory");
+  vPortFree(esp.rx_buf);
+  if(esp.tx_stream) vStreamBufferDelete(esp.tx_stream);
+  if(esp.tx_mutex)  vSemaphoreDelete(esp.tx_mutex);
+  if(esp.cmd_mutex) vSemaphoreDelete(esp.cmd_mutex);
+  if(esp.rsp_sem)   vSemaphoreDelete(esp.rsp_sem);
+  if(esp.evt_queue) vQueueDelete(esp.evt_queue);
+  esp.rx_buf = NULL;
+  esp.tx_stream = NULL;
+  esp.tx_mutex = esp.cmd_mutex = esp.rsp_sem = NULL;
+  esp.evt_queue = NULL;
+  return false;
+}
+
 void tuh_cdc_mount_cb(uint8_t idx) {
-  cdc_idx = idx;
   tuh_itf_info_t itf_info = { 0 };
   tuh_cdc_itf_get_info(idx, &itf_info);
 
@@ -416,16 +1035,27 @@ void tuh_cdc_mount_cb(uint8_t idx) {
 	     idx, itf_info.daddr, itf_info.desc.bInterfaceNumber);
 
   cdc_line_coding_t line_coding = { 0 };
-  if (tuh_cdc_get_local_line_coding(idx, &line_coding)) {
-    usb_debugf("  Baudrate: %" PRIu32 ", Stop Bits : %u",
-	       line_coding.bit_rate, line_coding.stop_bits);
-    usb_debugf("  Parity  : %u, Data Width: %u",
-	       line_coding.parity, line_coding.data_bits);
+  if (tuh_cdc_get_line_coding_local(idx, &line_coding))
+    usb_debugf("  Baudrate: %" PRIu32 ", Stop Bits : %u, Parity: %u, Data Width: %u",
+	       line_coding.bit_rate, line_coding.stop_bits, line_coding.parity, line_coding.data_bits);
+
+  if(esp.idx >= 0) {
+    usb_debugf("Ignoring additional serial device");
+    return;
   }
 
-  // trigger first transfer
-  tuh_xfer_t xfer =  {.user_data=0 };
-  process_line_state_cb(&xfer);
+  if(!esp_init()) return;
+
+  // line coding and DTR/RTS (both asserted: no reset of the ESP32) have
+  // been set during enumeration, see tusb_config.h
+  esp.rx_len = 0;
+  esp.rx_esc = esp.rx_bad = false;
+  esp.reset_state = 0;
+  xStreamBufferReset(esp.tx_stream);
+  esp.idx = idx;
+
+  esp_event_t ev = { .type = ESP_EV_MOUNT };
+  xQueueSend(esp.evt_queue, &ev, 0);
 }
 
 void tuh_cdc_umount_cb(uint8_t idx) {
@@ -435,24 +1065,92 @@ void tuh_cdc_umount_cb(uint8_t idx) {
   usb_debugf("CDC Interface is unmounted: address = %u, itf_num = %u",
 	     itf_info.daddr, itf_info.desc.bInterfaceNumber);
 
-  cdc_idx = -1;
-}
-#endif
+  if(idx != esp.idx) return;
+  esp.idx = -1;
+  esp.reset_state = 0;
 
+  // release a task waiting for an answer
+  bool waiting = false;
+  taskENTER_CRITICAL();
+  if(esp.rsp_tag >= 0) {
+    esp.rsp_tag = -1;
+    esp.rsp_status = ESP_ST_GONE;
+    esp.rsp_len = 0;
+    waiting = true;
+  }
+  taskEXIT_CRITICAL();
+  if(waiting) xSemaphoreGive(esp.rsp_sem);
+
+  esp_event_t ev = { .type = ESP_EV_UMOUNT };
+  xQueueSend(esp.evt_queue, &ev, 0);
+}
+
+/* --------------- interface for the generic wifi functions -------------- */
+
+static void esp_wifi_scan(void) {
+  debugf("ESP: Performing scan");
+  at_wifi_puts("Scanning...\r\n");
+  if(!esp_scan(NULL))
+    at_wifi_puts("Scan failed\r\n");
+}
+
+static char esp_wifi_scan_start(mcu_hw_wifi_scan_cb_func cb) {
+  // the scan takes seconds, the esp_wifi task runs it
+  esp.scan_cb = cb;
+  esp_event_t ev = { .type = ESP_EV_SCAN };
+  return (xQueueSend(esp.evt_queue, &ev, 0) == pdTRUE) ? 0 : -1;
+}
+
+static bool esp_wifi_connect(char *ssid, char *key) {
+  debugf("ESP: connect to %s", ssid);
+  at_wifi_puts("Connecting...");
+
+  // the ESP32 drops an existing link first, so wait for a new LINK_UP
+  uint32_t link_ups = esp.link_ups;
+  bool ok = (esp_connect_start(ssid, key) == ESP_ST_OK);
+  for(int i=0; ok && esp.link_ups == link_ups && i<300; i++) {
+    if(esp.idx < 0) ok = false;
+    else vTaskDelay(pdMS_TO_TICKS(100));
+  }
+
+  if(ok && esp.link_ups != link_ups) {
+    at_wifi_puts("\r\nConnected\r\n");
+    return true;
+  }
+
+  debugf("ESP: connect failed");
+  // the ESP32 keeps trying in the background otherwise
+  esp_disconnect();
+  at_wifi_puts("\r\nConnection failed!\r\n");
+  return false;
+}
+
+#else // CFG_TUH_CDC
+static inline bool esp_active(void) { return false; }
+static void esp_wifi_scan(void) { }
+static char esp_wifi_scan_start(__attribute__((unused)) mcu_hw_wifi_scan_cb_func cb) { return -1; }
+static bool esp_wifi_connect(__attribute__((unused)) char *ssid, __attribute__((unused)) char *key) { return false; }
+#endif
 
 /* ========================================================================= */
 /* ======                              WiFi                           ====== */
 /* ========================================================================= */
 
 #ifndef ENABLE_WIFI
+// without onboard wifi only an esp_wifi adapter on USB provides wifi
 void mcu_hw_wifi_scan(void) {
+  if(esp_active()) { esp_wifi_scan(); return; }
   at_wifi_puts("WiFi not available\r\n");
 }
-bool mcu_hw_wifi_connect(__attribute__((unused)) char *ssid, __attribute__((unused)) char *key) {
+bool mcu_hw_wifi_connect(char *ssid, char *key) {
+  if(esp_active()) return esp_wifi_connect(ssid, key);
   at_wifi_puts("WiFi not available\r\n");
   return true;
 }
-#else  
+char mcu_hw_wifi_scan_start(mcu_hw_wifi_scan_cb_func cb) {
+  return esp_active() ? esp_wifi_scan_start(cb) : -1;
+}
+#else
 #include "pico/cyw43_arch.h"
 
 // The LED hangs on the cyw43 chip, and writing it needs the cyw43 lock, which
@@ -548,8 +1246,11 @@ void mcu_hw_wifi_init(void) {
     debugf("WiFi: configuration is available");
   }
 
-  // connect to wifi immediately if configured through config file
-  if(inifile_config_has("wifi", "ssid") && inifile_config_has("wifi", "pass")) {
+  // connect to wifi immediately if configured through config file. An
+  // esp_wifi adapter on USB does that by itself
+  if(esp_active())
+    debugf("WiFi: esp_wifi adapter is used instead");
+  else if(inifile_config_has("wifi", "ssid") && inifile_config_has("wifi", "pass")) {
     network_status |= NETWORK_STATUS_WIFI_AUTO;
 
     debugf("Connecting to WiFi '%s'", inifile_config_get_str("wifi", "ssid"));
@@ -627,6 +1328,8 @@ static int scan_result(__attribute__((unused)) void *env, const cyw43_ev_scan_re
 }
 
 char mcu_hw_wifi_scan_start(mcu_hw_wifi_scan_cb_func cb) {
+  if(esp_active()) return esp_wifi_scan_start(cb);
+
   cyw43_wifi_scan_options_t scan_options = {0};
   wifi_scan_cb = cb;
   int err = cyw43_wifi_scan(&cyw43_state, &scan_options, NULL, scan_result);
@@ -656,6 +1359,7 @@ static bool wifi_available(void) {
 }
 
 void mcu_hw_wifi_scan(void) {
+  if(esp_active()) { esp_wifi_scan(); return; }
   if(!wifi_available()) return;
   
   debugf("WiFi: Performing scan");
@@ -740,6 +1444,7 @@ static void wifi_apply_network_config(void) {
 }
 
 bool mcu_hw_wifi_connect(char *ssid, char *key) {
+  if(esp_active()) return esp_wifi_connect(ssid, key);
   if(!wifi_available()) return false;
 
   wifi_apply_network_config();
@@ -811,14 +1516,21 @@ static inline void lwip_check(void) {
     cyw43_arch_lwip_check();
 }
 
-static inline void lwip_begin(void) {
-  if(network_status & NETWORK_STATUS_WIFI)
-    cyw43_arch_lwip_begin();
+// The cyw43 wifi and the esp_wifi adapter need the tcpip core lock for calls
+// from outside of lwip callbacks. The lock is recursive, so this may also be
+// used from within callbacks. For the cyw43 it is the same lock as
+// cyw43_arch_lwip_begin() takes. lwip_begin() returns whether it locked, as
+// the network setup may change until lwip_end() (e.g. adapter unplugged).
+static inline bool lwip_begin(void) {
+  if(!(network_status & (NETWORK_STATUS_WIFI | NETWORK_STATUS_ESP)))
+    return false;
+
+  LOCK_TCPIP_CORE();
+  return true;
 }
 
-static inline void lwip_end(void) {
-  if(network_status & NETWORK_STATUS_WIFI)
-    cyw43_arch_lwip_end();
+static inline void lwip_end(bool locked) {
+  if(locked) UNLOCK_TCPIP_CORE();
 }
 
 static void mcu_tcp_err(__attribute__((unused)) void *arg, err_t err) {
@@ -866,8 +1578,10 @@ static void mcu_tcp_connect(const ip_addr_t *ipaddr, int port) {
   debugf("Connecting to IP %s %d", ipaddr_ntoa(ipaddr), port);
   
   // the address was resolved and we can connect
+  bool locked = lwip_begin();
   tcp_pcb = tcp_new_ip_type(IP_GET_TYPE(ipaddr));
-  if (!tcp_pcb) {    
+  if (!tcp_pcb) {
+    lwip_end(locked);
     debugf("Unable to create pcb");
     at_wifi_puts("Connection failed!\r\n");
     return;
@@ -875,10 +1589,9 @@ static void mcu_tcp_connect(const ip_addr_t *ipaddr, int port) {
 
   tcp_recv(tcp_pcb, mcu_tcp_recv);
   tcp_err(tcp_pcb, mcu_tcp_err);
-  
-  lwip_begin();
+
   err_t err = tcp_connect(tcp_pcb, ipaddr, port, mcu_tcp_connected);
-  lwip_end();
+  lwip_end(locked);
 
   if(err) {
     debugf("tcp_connect() failed"); 
@@ -891,8 +1604,11 @@ void mcu_hw_tcp_disconnect(void) {
   
   if(!(network_status & NETWORK_STATUS_TCP_CONNECTED))
     at_wifi_puts("Not connected!\r\n");
-  else
+  else {
+    bool locked = lwip_begin();
     tcp_close(tcp_pcb);
+    lwip_end(locked);
+  }
 }
 
 // Call back with a DNS result
@@ -916,9 +1632,9 @@ void mcu_hw_tcp_connect(char *host, int port) {
   lport = port;
   debugf("connecting to %s %d", host, lport);
   
-  lwip_begin();
+  bool locked = lwip_begin();
   int err = dns_gethostbyname(host, &address, dns_found, &lport);
-  lwip_end();
+  lwip_end(locked);
 
   if(err != ERR_OK && err != ERR_INPROGRESS) {
     debugf("DNS error");
@@ -935,9 +1651,9 @@ void mcu_hw_tcp_connect(char *host, int port) {
 
 bool mcu_hw_tcp_data(unsigned char byte) {
   if(network_status & NETWORK_STATUS_TCP_CONNECTED) {
-    lwip_begin();
+    bool locked = lwip_begin();
     err_t err = tcp_write(tcp_pcb, &byte, 1, TCP_WRITE_FLAG_COPY);
-    lwip_end();
+    lwip_end(locked);
     if (err != ERR_OK) debugf("Failed to write data %d", err);
 
     return true;

@@ -65,6 +65,7 @@ CFG_TUH_MEM_SECTION struct {
 
 TaskHandle_t pio_usb_task_handle = NULL;
 extern void usb_jtag_poll(void);
+extern void mcu_hw_esp_wifi_poll(void);
 static void pio_usb_task(__attribute__((unused)) void *parms) {
 #ifdef ENABLE_USB_HID
   usb_hid_init();
@@ -77,6 +78,10 @@ static void pio_usb_task(__attribute__((unused)) void *parms) {
   while(1) {
     for(int i=0;i<100;i++) {
       tuh_task();
+#if CFG_TUH_CDC
+      // feed queued frames to the esp_wifi adapter
+      mcu_hw_esp_wifi_poll();
+#endif
 #ifdef ENABLE_JTAG
 #ifdef ENABLE_USB_DEVICE
       tud_task();
