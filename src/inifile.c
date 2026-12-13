@@ -574,6 +574,9 @@ static const struct {
   { "WIFI", "SSID", CONFIG_TYPE_STRING, NULL },
   { "WIFI", "PASS", CONFIG_TYPE_STRING, NULL },
 
+  // esp_wifi adapter on USB: baudrate of the link
+  { "ESP", "ESP_BAUD", CONFIG_TYPE_INT, NULL },
+
   // (S)NTP
   { "NTP", "IP", CONFIG_TYPE_IP, NULL },
   { "NTP", "TIMEZONE", CONFIG_TYPE_INT, NULL },

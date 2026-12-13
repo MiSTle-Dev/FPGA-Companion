@@ -368,6 +368,7 @@ void mcu_hw_asix_start(void) {
 #define ESP_CMD_SCAN           0x03
 #define ESP_CMD_CONNECT        0x04
 #define ESP_CMD_DISCONNECT     0x05
+#define ESP_CMD_SET_BAUD       0x08   // esp_wifi 0.2+
 
 #define ESP_ST_OK              0x00
 #define ESP_ST_ERR_INVALID     0x01
@@ -379,6 +380,10 @@ void mcu_hw_asix_start(void) {
 #define ESP_EVT_LINK_DOWN      0x03  // reason(1)
 
 #define ESP_STATE_CONNECTED    2
+
+// the rate both sides start with, see CFG_TUH_CDC_LINE_CODING_ON_ENUM
+#define ESP_BAUD_DEFAULT       921600
+#define ESP_BAUD_CONFIRM_MS    3000   // the ESP32 falls back if not confirmed
 
 // ---- local setup ----
 #define ESP_CMD_ARGS_MAX       (1 + 1 + 32 + 1 + 64)   // CONNECT: flags, ssid, pass
@@ -406,6 +411,11 @@ static struct {
   volatile uint8_t reset_state;  // ESP32 reset via DTR/RTS, run by the USB task
   TickType_t reset_tick;
   volatile uint32_t link_ups;    // number of LINK_UP events
+  uint32_t baud;                 // current rate of the link
+  uint32_t target_baud;          // [esp] esp_baud, 0 = keep the default
+  volatile uint32_t baud_req;    // rate change of this side, run by the USB task
+  volatile bool baud_done;
+  volatile TickType_t last_rx;   // last valid frame from the ESP32
   struct netif netif;
   uint8_t mac[6];
 
@@ -559,6 +569,7 @@ static void esp_rx_frame(const uint8_t *f, uint16_t len) {
   for(int i=0;i<len-2;i++) crc = esp_crc16(crc, f[i]);
   if(crc != ((f[len-2] << 8) | f[len-1]))
     return;     // corrupted, or e.g. the ESP32 boot ROM text
+  esp.last_rx = xTaskGetTickCount();
 
   const uint8_t *p = f + 1;
   uint16_t plen = len - 3;
@@ -640,6 +651,10 @@ void tuh_cdc_rx_cb(uint8_t idx) {
 
 static void esp_line_state_cb(__attribute__((unused)) tuh_xfer_t *xfer) { }
 
+static void esp_baud_cb(tuh_xfer_t *xfer) {
+  esp.baud_done = (xfer->result == XFER_RESULT_SUCCESS);
+}
+
 // Resets the ESP32 via the usual auto reset circuit of the ESP32 boards:
 // RTS asserted alone pulls EN low, both asserted keep EN and GPIO0 high.
 static void esp_reset_poll(uint8_t idx) {
@@ -666,6 +681,10 @@ void mcu_hw_esp_wifi_poll(void) {
   if(idx < 0) return;
 
   if(esp.reset_state) esp_reset_poll(idx);
+
+  uint32_t baud = esp.baud_req;
+  if(baud && tuh_cdc_set_baudrate(idx, baud, esp_baud_cb, 0))
+    esp.baud_req = 0;
 
   if(xStreamBufferIsEmpty(esp.tx_stream)) return;
 
@@ -819,6 +838,44 @@ static bool esp_scan(mcu_hw_wifi_scan_cb_func cb) {
 
 /* --------------------------- esp_wifi task ----------------------------- */
 
+// changes the rate of this side, the USB task does it
+static bool esp_host_baud(uint32_t baud) {
+  esp.baud_done = false;
+  esp.baud_req = baud;
+  for(int i=0;i<50 && !esp.baud_done && esp.idx >= 0;i++)
+    vTaskDelay(pdMS_TO_TICKS(10));
+  return esp.baud_done;
+}
+
+// PIO-USB moves one packet per endpoint and 1ms USB frame. At 921600 baud
+// the ESP32 may send faster than that and there is no flow control, so the
+// USB-serial chip overflows and loses larger frames, e.g. of uploads.
+// [esp] esp_baud in config.ini (e.g. 460800) lowers the rate of the link.
+static void esp_set_link_baud(void) {
+  uint32_t baud = esp.target_baud;
+  if(!baud || baud == esp.baud) return;
+
+  uint8_t a[4] = { baud, baud >> 8, baud >> 16, baud >> 24 };
+  int st = esp_command(ESP_CMD_SET_BAUD, a, sizeof(a), NULL, 0, NULL, 1000);
+  if(st != ESP_ST_OK) {
+    debugf("ESP: can't set baud %" PRIu32 " (%d), esp_wifi 0.2+ needed", baud, st);
+    return;
+  }
+
+  // any valid frame at the new rate confirms it to the ESP32
+  if(esp_host_baud(baud))
+    for(int i=0;i<3;i++)
+      if(esp_command(ESP_CMD_GET_INFO, NULL, 0, NULL, 0, NULL, 500) == ESP_ST_OK) {
+        esp.baud = baud;
+        debugf("ESP: baud %" PRIu32, baud);
+        return;
+      }
+
+  debugf("ESP: no answer at baud %" PRIu32 ", staying at %" PRIu32, baud, esp.baud);
+  esp_host_baud(esp.baud);
+  vTaskDelay(pdMS_TO_TICKS(ESP_BAUD_CONFIRM_MS + 500));   // until the ESP32 is back
+}
+
 static void esp_set_link(bool up) {
   if(!esp.registered) return;
 
@@ -920,6 +977,9 @@ static void esp_attach(void) {
 
 // connect as set in config.ini, the ESP32 retries in the background
 static void esp_autoconnect(void) {
+  esp.target_baud = inifile_config_get_int("esp", "esp_baud", 0);
+  esp_set_link_baud();
+
   if(!inifile_config_has("wifi", "ssid") || !inifile_config_has("wifi", "pass")) {
     debugf("ESP: No WiFi setup");
     return;
@@ -988,6 +1048,21 @@ static void esp_wifi_task(__attribute__((unused)) void *parms) {
     if(esp.idx < 0 && esp.registered)
       esp_detach();
 
+    // A reset puts the ESP32 back to its default rate, and its BOOT event
+    // can't be read at the lowered one. So check a quiet link now and then
+    if(esp.registered && esp.baud != ESP_BAUD_DEFAULT &&
+       xTaskGetTickCount() - esp.last_rx > pdMS_TO_TICKS(5000) &&
+       esp_command(ESP_CMD_GET_STATUS, NULL, 0, NULL, 0, NULL, 1000) < 0 &&
+       esp_command(ESP_CMD_GET_STATUS, NULL, 0, NULL, 0, NULL, 1000) < 0 &&
+       esp.idx >= 0) {
+      debugf("ESP: no answer at baud %" PRIu32 ", reattaching", esp.baud);
+      esp_detach();
+      esp_host_baud(ESP_BAUD_DEFAULT);
+      esp.baud = ESP_BAUD_DEFAULT;
+      esp.attach_reset = false;
+      esp_attach();
+    }
+
     // all pending events have been handled (e.g. a BOOT right after the
     // MOUNT) and config.ini has been read: connect as configured there
     if(esp.registered && esp.autoconnect && inifile_config_is_read() &&
@@ -1048,6 +1123,9 @@ void tuh_cdc_mount_cb(uint8_t idx) {
 
   // line coding and DTR/RTS (both asserted: no reset of the ESP32) have
   // been set during enumeration, see tusb_config.h
+  esp.baud = ESP_BAUD_DEFAULT;
+  esp.baud_req = 0;
+  esp.last_rx = xTaskGetTickCount();
   esp.rx_len = 0;
   esp.rx_esc = esp.rx_bad = false;
   esp.reset_state = 0;
