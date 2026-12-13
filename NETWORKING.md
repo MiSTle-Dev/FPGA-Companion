@@ -1,13 +1,35 @@
 # Networking
 
-The FPGA Companion supports various ways of networking. The BL616 and ESP32
-MCUs come with WiFi built-in, the Pi Pico family of devices also comes in
-variants that have integrated WiFi support in the -W variants.
+The FPGA Companion supports various ways of networking. What options are
+available mainly depends on the MCU being used as the Companion.
 
-Furthermore the BL616 and the RP2xxx/Pico support wired ethernet through
-certain USB Ethernet adapters. Adapters like the D-Link DUB-E100 based on
-the AX88772 family of chips are supported by both platforms. Additionally
-the BL616 supports adapters based on the RTL8152 chip family.
+### BL616
+
+The BL616 comes with Wifi support built-in. Unfortunately many boards don't
+include the antenna needed. Stand-alone BL616 boards like the Sipeed
+M0S Dock include the antenna, most BL616 integrated directly onto Tang
+FPGA boards don't.
+
+The BL616 additionally supports USB Ethernet dongles based on the
+Asix AX88772 and the Realtek RTL8152. These can be used to connect
+to a wired network.
+
+### ESP32
+
+The ESP32 comes with Wifi integrated. It does not support any USB
+Ethernet dongles.
+
+### Pi-Pico RP2040 & RP2350
+
+The Pi Pico family of devices also comes in ```-W``` variants
+that have integrated WiFi support.
+
+Furthermore they support wired ethernet through adapters based on
+the Asix AX88772 chipset like the D-Link DUB-E100.
+
+The RP2xxx also supports a
+[ESP-Wifi](https://github.com/MiSTle-Dev/esp_wifi) to use a small
+ESP32 dongle to bridge between USB and Wifi.
 
 ## Use cases
 
@@ -63,7 +85,6 @@ are also available through the AT command interface itself:
 ```
 Supported commands:
   atscan                     - scan for WiFi networks
-  atssid <ssid>,<passphrase> - connect to WiFi network
   atd <server>:<port>        - connect to <server> via TCP <port>
   ato                        - re-enter online mode
   ath                        - hang-up / disconnect from server
