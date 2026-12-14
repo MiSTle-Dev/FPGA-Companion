@@ -102,27 +102,6 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
-      # Both Nano20K variants produce the same two shared files.
-      - name: Upload Nano20K bootloader
-        if: matrix.board == 'nano20k'
-        uses: actions/upload-artifact@v7
-        with:
-          name: bl616_bootloader_0x20000_nano20k_signed.bin
-          path: ${{ matrix.source }}/buildall/bl616_bootloader_0x20000_nano20k_signed.bin
-          archive: false
-          if-no-files-found: error
-          overwrite: true
-
-      - name: Upload Nano20K unconditional flash configuration
-        if: matrix.board == 'nano20k'
-        uses: actions/upload-artifact@v7
-        with:
-          name: flash_nano20k_unconditional.ini
-          path: ${{ matrix.source }}/buildall/flash_nano20k_unconditional.ini
-          archive: false
-          if-no-files-found: error
-          overwrite: true
-
   comment-artifacts:
     needs: build
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
