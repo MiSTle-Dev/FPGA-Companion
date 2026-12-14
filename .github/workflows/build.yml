@@ -33,13 +33,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { board: m0sdock,       family: bl616,  source: src/bl616 }
-          - { board: nano20k,       family: bl616,  source: src/bl616 }
-          - { board: nano20k_v3923, family: bl616,  source: src/bl616 }
-          - { board: console60k,    family: bl616,  source: src/bl616 }
-          - { board: mega60k,       family: bl616,  source: src/bl616 }
-          - { board: mega138kpro,   family: bl616,  source: src/bl616 }
-          - { board: primer25k,     family: bl616,  source: src/bl616 }
+          - { board: m0sdock,       family: bl616,  source: src/bl616, partner: '' }
+          - { board: nano20k,       family: bl616,  source: src/bl616, partner: tang_debugger_nano20k_tangdbg-v1.0_full.bin }
+          - { board: nano20k_v3923, family: bl616,  source: src/bl616, partner: '' }
+          - { board: console60k,    family: bl616,  source: src/bl616, partner: bl616_fpga_partner_Console.bin }
+          - { board: mega60k,       family: bl616,  source: src/bl616, partner: tang_debugger_neodock_tangdbg-v1.0_full.bin }
+          - { board: mega138kpro,   family: bl616,  source: src/bl616, partner: tang_debugger_mega138kpro_tangdbg-v1.0_full.bin }
+          - { board: primer25k,     family: bl616,  source: src/bl616, partner: tang_debugger_primer25k_tangdbg-v1.0_full.bin }
           - { board: PICO,          family: rp2xxx, source: src/rp2040 }
           - { board: PICO2,         family: rp2xxx, source: src/rp2040 }
           - { board: WS2040ZERO,    family: rp2xxx, source: src/rp2040 }
@@ -93,11 +93,11 @@ jobs:
           overwrite: true
 
       - name: Upload BL616 partner binary
-        if: matrix.family == 'bl616' && matrix.board != 'm0sdock'
+        if: matrix.family == 'bl616' && matrix.partner != ''
         uses: actions/upload-artifact@v7
         with:
-          name: bl616_fpga_partner_${{ matrix.board }}.bin
-          path: ${{ matrix.source }}/buildall/bl616_fpga_partner_${{ matrix.board }}.bin
+          name: ${{ matrix.partner }}
+          path: ${{ matrix.source }}/buildall/${{ matrix.partner }}
           archive: false
           if-no-files-found: error
           overwrite: true
