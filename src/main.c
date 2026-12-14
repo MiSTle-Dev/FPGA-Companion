@@ -16,6 +16,10 @@
 #include "../xml.h"
 #include "../at_wifi.h"
 
+#ifdef ENABLE_HTTPD
+#include "../httpd.h"
+#endif
+
 /*-----------------------------------------------------------*/
 /*---            main FPGA communication task            ----*/
 /*-----------------------------------------------------------*/
@@ -96,6 +100,10 @@ static void com_task(__attribute__((unused)) void *p ) {
       debugf("Image upload in progress, delaying ready action");
 
     ftpd_init();
+
+#ifdef ENABLE_HTTPD
+    httpd_init();
+#endif
     
     // finally prepare for wifi communication
     at_wifi_init();

@@ -13,7 +13,14 @@
 u8g2_t u8g2;
 
 static char state;
-static uint8_t buf[128*8];  // screen buffer
+static uint8_t buf[128*8];  // screen buffer (u8g2 drawing buffer)
+// copy of what was last sent to the OSD. Unlike buf this never holds a
+// half drawn frame, so it can safely be read by e.g. the http server
+static uint8_t shadow[128*8];
+
+const uint8_t *osd_get_bitmap(void) {
+  return shadow;
+}
 
 static const u8x8_display_info_t u8x8_mn_128x64_info =
   { 0, 1, 0, 0, 0, 0, 0, 0, 4000000UL, 1, 0, 0, 0, 16, 8, 0, 0, 128, 64 };
@@ -56,8 +63,10 @@ uint8_t u8x8_d_mn_128x64(u8x8_t *u8g2, uint8_t msg, uint8_t arg_int, void *arg_p
 	mcu_hw_spi_tx_u08(SPI_OSD_WRITE);           // command byte data
 	mcu_hw_spi_tx_u08(((y/8)<<4)+x/8); // tile address
 
-	for(int i=0;i<c*8;i++)
+	for(int i=0;i<c*8;i++) {
 	  mcu_hw_spi_tx_u08(ptr[i]);
+	  if(y < 64 && x+i < 128) shadow[(y/8)*128 + x + i] = ptr[i];
+	}
 
 	mcu_hw_spi_end();
 

@@ -101,6 +101,7 @@ add_executable(${PROJECT}
 	../xml.c
 	../ftpd.c
 	../telnetd.c
+	../httpd.c
 	../hidkeys.c
 )
 
@@ -120,6 +121,7 @@ target_compile_definitions(${PROJECT} PRIVATE
         PICO_FLASH_ASSUME_CORE1_SAFE=1
         PIO_USB_DP_PIN_DEFAULT=2
         PICO_DEFAULT_PIO_USB_DP_PIN=2
+        ENABLE_HTTPD
 	#CFG_TUSB_DEBUG=2
 )
 
