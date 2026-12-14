@@ -28,30 +28,51 @@ for b in "${boards[@]}"; do
         # Copy and rename the binary files
         cp -f build/build_out/fpga_companion_bl616.bin "buildall/fpga_companion_${b}.bin"
 
-        # Partner binaries depending on board
-        if [ "$b" = "console60k" ]; then
-            cp -f bl616_fpga_partner/bl616_fpga_partner_Console.bin "buildall/bl616_fpga_partner_${b}.bin"
-        elif [ "$b" = "mega60k" ]; then
-            cp -f bl616_fpga_partner/bl616_fpga_partner_NeoDock.bin "buildall/bl616_fpga_partner_${b}.bin"
-        elif [ "$b" = "mega138kpro" ]; then
-            cp -f bl616_fpga_partner/bl616_fpga_partner_138kproDock.bin "buildall/bl616_fpga_partner_${b}.bin"
-        elif [ "$b" = "primer25k" ]; then
-            cp -f bl616_fpga_partner/bl616_fpga_partner_25kDock.bin "buildall/bl616_fpga_partner_${b}.bin"
-        elif [ "$b" = "nano20k" ] || [ "$b" = "nano20k_v3923" ]; then
-            cp -f bl616_fpga_partner/bl616_fpga_partner_20kNano.bin "buildall/bl616_fpga_partner_${b}.bin"
-            cp -f bl616_fpga_partner/bl616_bootloader_0x20000_nano20k_signed.bin "buildall/bl616_bootloader_0x20000_nano20k_signed.bin"
-            cp -f bl616_bootloader_0x20000_nano20k_signed_flash_prog_cfg.ini "buildall/flash_nano20k_unconditional.ini"
-        fi
-
         # Flash INI handling
-        if [ "$b" = "m0sdock" ]; then
-            cp -f flash_m0sdock_cfg.ini buildall/flash_m0sdock_cfg.ini
+        partner_file=
+        firmware_address=0x40000
+        flash_config="buildall/flash_${b}.ini"
+        case "$b" in
+                m0sdock)
+                    firmware_address=0x0
+                    flash_config=buildall/flash_m0sdock_cfg.ini
+                    ;;
+                console60k)
+                    partner_file=bl616_fpga_partner_Console.bin
+                    ;;
+                nano20k|nano20k_v3923)
+                    partner_file=tang_debugger_nano20k_tangdbg-v1.0_full.bin
+                    firmware_address=0x130000
+                    ;;
+                mega60k)
+                    partner_file=tang_debugger_neodock_tangdbg-v1.0_full.bin
+                    firmware_address=0x130000
+                    ;;
+                mega138kpro)
+                    partner_file=tang_debugger_mega138kpro_tangdbg-v1.0_full.bin
+                    firmware_address=0x130000
+                    ;;
+                primer25k)
+                    partner_file=tang_debugger_primer25k_tangdbg-v1.0_full.bin
+                    firmware_address=0x130000
+                    ;;
+                *)
+                    echo "No flash configuration for $b" >&2
+                    exit 1
+                    ;;
+        esac
+        official_section_filter=
+        if [ -n "$partner_file" ]; then
+            cp -f "bl616_fpga_partner/$partner_file" buildall/
         else
-            sed \
-                -e "s/bl616_fpga_partner.bin/bl616_fpga_partner_${b}.bin/g" \
-                -e "s/fpga_companion.bin/fpga_companion_${b}.bin/g" \
-                flash.ini > "buildall/flash_${b}.ini"
+            official_section_filter='/^\[FW\]$/,/^$/d'
         fi
+        sed \
+            -e "$official_section_filter" \
+            -e "s/bl616_fpga_partner.bin/${partner_file}/g" \
+            -e "s/fpga_companion.bin/fpga_companion_${b}.bin/g" \
+            -e "s/address = 0x40000/address = ${firmware_address}/" \
+            flash.ini > "$flash_config"
 
     else
         echo "Build failed for $b"

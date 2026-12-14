@@ -517,17 +517,25 @@ void usbh_xbox_callback(void *arg, int nbytes) {
 bool mcu_hw_hid_present(void) {
   struct usb_config *usb = &usb_config;
 
-  for(int i=0;i<CONFIG_USBHOST_MAX_HID_CLASS;i++) {
-      if(usb->hid_info[i].state == STATE_DETECTED)
-      return true;
-    }
+  for (int i = 0; i < CONFIG_USBHOST_MAX_HID_CLASS; i++) {
+    struct hid_info_S *hid = &usb->hid_info[i];
+    if (hid->state != STATE_DETECTED)
+      continue;
 
-  for(int i=0;i<CONFIG_USBHOST_MAX_XBOX_CLASS;i++) {
+    for (uint8_t report = 0; report < hid->report_count; report++) {
+      if (hid->report[report].type == REPORT_TYPE_KEYBOARD ||
+          hid->report[report].type == REPORT_TYPE_JOYSTICK)
+        return true;
+    }
+  }
+
+  for (int i = 0; i < CONFIG_USBHOST_MAX_XBOX_CLASS; i++) {
     if(usb->xbox_info[i].state == STATE_DETECTED)
       return true;
-    }
+  }
+
   return false;
-  }  
+}
 
 
 static void xbox_parse(struct xbox_info_S *xbox) {
@@ -737,11 +745,18 @@ static void usbh_hid_client_thread(void *argument) {
         for (uint8_t i = 0; i < hid->report_count; i++) {
           uint16_t report_len = hid->report[i].report_size +
               (hid->report[i].report_id_present ? 1 : 0);
+          bool rii_media_report =
+              hid->class->hport->device_desc.idVendor == 0x1997 &&
+              hid->class->hport->device_desc.idProduct == 0x2433 &&
+              hid->report[i].type == REPORT_TYPE_MOUSE &&
+              hid->nbytes == 3 &&
+              hid->buffer[0] != hid->report[i].report_id;
           if (hid->report[i].report_id_present &&
-              hid->buffer[0] == hid->report[i].report_id &&
-              (size_t)hid->nbytes >= report_len)
+              ((hid->buffer[0] == hid->report[i].report_id &&
+                (size_t)hid->nbytes >= report_len) ||
+               rii_media_report))
             hid_parse(&hid->report[i], &hid->hid_state[i],
-                      hid->buffer, report_len);
+                      hid->buffer, rii_media_report ? hid->nbytes : report_len);
         }
       }
     }
@@ -1077,6 +1092,7 @@ void usbh_hid_run(struct usbh_hid *hid_class)
       !hid->report[0].report_id_present &&
       hid_leds_boot_layout(report_desc, hid_class->report_size);
     usb->hid_info[i].state = STATE_DETECTED;
+    menu_notify(MENU_EVENT_NONE);
     if (usb->hid_info[i].leds_ok) {
       if (!led_task_handle)
         xTaskCreate(led_task, (char *)"led_task", 512, NULL, configMAX_PRIORITIES - 4, &led_task_handle);
@@ -1107,6 +1123,8 @@ void usbh_hid_stop(struct usbh_hid *hid_class)
           NO_JOYSTICK;
     }
   }
+  usb_config.hid_info[i].state = STATE_NONE;
+  menu_notify(MENU_EVENT_NONE);
 }
 
 void usbh_xbox_run(struct usbh_xbox *xbox_class) {
@@ -1140,6 +1158,7 @@ void usbh_xbox_run(struct usbh_xbox *xbox_class) {
     
     usb->xbox_info[i].stop = 0;
     usb->xbox_info[i].state = STATE_DETECTED;
+    menu_notify(MENU_EVENT_NONE);
   }
 
   xTaskCreate(usbh_xbox_client_thread, (char *)"xbox_task", 2048,
@@ -1154,6 +1173,9 @@ void usbh_xbox_stop(struct usbh_xbox *xbox_class) {
     hid_release_joystick(usb_config.xbox_info[i].js_index);
     usb_config.xbox_info[i].js_index = NO_JOYSTICK;
   }
+
+  usb_config.xbox_info[i].state = STATE_NONE;
+  menu_notify(MENU_EVENT_NONE);
 }
 
 static struct bflb_device_s *usb_dev;
