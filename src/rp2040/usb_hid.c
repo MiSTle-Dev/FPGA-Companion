@@ -109,15 +109,15 @@ int usb_hid_present(int type) {
   for(int idx=0;idx<MAX_HID_DEVICES;idx++) {
     if(hid_device[idx].dev_addr != 0xff) {
       for(int i=0;i<MAX_REPORT_PER_IFACE;i++) {      
-	if((type && USB_HID_KEYBOARD) &&
+	if((type & USB_HID_KEYBOARD) &&
 	   (hid_device[idx].report[i].desc.type == REPORT_TYPE_KEYBOARD))
 	  retval++;;
 
-	if((type && USB_HID_JOYSTICK) &&
+	if((type & USB_HID_JOYSTICK) &&
 	   (hid_device[idx].report[i].desc.type == REPORT_TYPE_JOYSTICK))
 	  retval++;;
 
-	if((type && USB_HID_MOUSE)    &&
+	if((type & USB_HID_MOUSE)    &&
 	   (hid_device[idx].report[i].desc.type == REPORT_TYPE_MOUSE))
 	  retval++;;
       }
