@@ -14,6 +14,9 @@
 
 #include "hid2latin1.h"
 #include "hidkeys.h"
+#ifdef HID_PS2
+#include "ps2helper.h"
+#endif
 
 // ========= keyboard mappings ============
 
@@ -202,6 +205,9 @@ static void kbd_tx(uint8_t byte) {
   mcu_hw_spi_tx_u08(SPI_TARGET_HID);
   mcu_hw_spi_tx_u08(SPI_HID_KEYBOARD);
   mcu_hw_spi_tx_u08(byte);
+#ifdef HID_PS2
+  ps2_send_scancode(byte);
+#endif
   mcu_hw_spi_end();
 }
 
