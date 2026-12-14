@@ -52,10 +52,11 @@ disadvantages.
   - Pros
     - Very powerful Risc-V CPU
     - USB 2.0 highspeed host support
-    - Built-in WIFI6 BT BLE ZIGBEE THREAD MATTER support
+    - 532KB SRAM, SD-card interface
+    - Built-in WIFI6 BT BLE support
     - [CherryUSB](https://github.com/cherry-embedded/CherryUSB) stack
   - Cons
-    - Limited SDK support
+    - Well-supported SDK, but a relatively small user community
     - Many Tang boards lack Wi-Fi and Bluetooth antennas; the M0S Dock is an exception
 
 ### RP2040 / RP2350
