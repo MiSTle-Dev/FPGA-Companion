@@ -34,6 +34,7 @@ for %%b in (%boards%) do (
             set "flash_config=buildall\flash_m0sdock_cfg.ini"
         ) else if "%%b"=="console60k" (
             set "partner_file=bl616_fpga_partner_Console.bin"
+            set "firmware_address=0x40000"
         ) else if "%%b"=="nano20k" (
             set "partner_file=tang_debugger_nano20k_tangdbg-v1.0_full.bin"
             set "firmware_address=0x130000"
@@ -41,8 +42,8 @@ for %%b in (%boards%) do (
             set "partner_file=tang_debugger_nano20k_tangdbg-v1.0_full.bin"
             set "firmware_address=0x130000"
         ) else if "%%b"=="mega60k" (
-            set "partner_file=tang_debugger_neodock_tangdbg-v1.0_full.bin"
-            set "firmware_address=0x130000"
+            set "partner_file=bl616_fpga_partner_NeoDock.bin"
+            set "firmware_address=0x40000"
         ) else if "%%b"=="mega138kpro" (
             set "partner_file=tang_debugger_mega138kpro_tangdbg-v1.0_full.bin"
             set "firmware_address=0x130000"
