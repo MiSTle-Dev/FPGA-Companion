@@ -45,8 +45,9 @@ for b in "${boards[@]}"; do
                     firmware_address=0x130000
                     ;;
                 mega60k)
-                    partner_file=tang_debugger_neodock_tangdbg-v1.0_full.bin
-                    firmware_address=0x130000
+                    partner_file=bl616_fpga_partner_NeoDock.bin
+                    #partner_file=tang_debugger_neodock_tangdbg-v1.0_full.bin
+                    #firmware_address=0x130000
                     ;;
                 mega138kpro)
                     partner_file=tang_debugger_mega138kpro_tangdbg-v1.0_full.bin
