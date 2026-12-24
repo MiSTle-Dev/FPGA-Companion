@@ -3,7 +3,11 @@
 */
 
 #include <FreeRTOS.h>
+#include "board_flash_psram.h"
 #include "mm.h"
+#if defined(CONFIG_PSRAM) || defined(CONFIG_PSRAM_XIP)
+#include "psram_heap_init.h"
+#endif
 #include "semphr.h"
 #include "async_event.h"
 
@@ -14,6 +18,7 @@
 #include "usbh_msc.h"
 #include "usb_def.h"
 #include "bflb_name.h"
+#include "bflb_build_info.h"
 #include "sysinit.h"
 #include "bflb_efuse.h"
 #include "bflb_sf_ctrl.h"
@@ -134,6 +139,14 @@
 #define PIN_JTAGSEL  GPIO_PIN_11
 #define PIN_UART_TX  GPIO_PIN_12
 #define PIN_UART_RX  GPIO_PIN_22
+#elif MINI20K_BL618
+#warning "Building for MINI20K_BL618"
+#define BOARD_NAME "Mini20k BL618"
+#include "../jtag.h"
+#include "./sdc_direct.h"
+#define PIN_USBSEL   GPIO_PIN_26
+#define PIN_UART_TX  GPIO_PIN_21
+#define PIN_UART_RX  GPIO_PIN_22
 #else
 #error "No valid TANG_BOARD specified!"
 #endif
@@ -158,6 +171,15 @@ volatile uint32_t *reg_gpio_tms = (volatile uint32_t *)0x200008c4; // gpio_cfg0
 volatile uint32_t *reg_gpio_tck = (volatile uint32_t *)0x200008c8; // gpio_cfg1
 volatile uint32_t *reg_gpio_tdo = (volatile uint32_t *)0x20000914; // gpio_cfg20
 volatile uint32_t *reg_gpio_tdi = (volatile uint32_t *)0x200008d0; // gpio_cfg3
+#elif defined(MINI20K_BL618)
+#define PIN_JTAG_TMS GPIO_PIN_16
+#define PIN_JTAG_TCK GPIO_PIN_17
+#define PIN_JTAG_TDI GPIO_PIN_19
+#define PIN_JTAG_TDO GPIO_PIN_18
+volatile uint32_t *reg_gpio_tms = (volatile uint32_t *)0x20000904; // gpio_cfg16
+volatile uint32_t *reg_gpio_tck = (volatile uint32_t *)0x20000908; // gpio_cfg17
+volatile uint32_t *reg_gpio_tdo = (volatile uint32_t *)0x2000090c; // gpio_cfg18
+volatile uint32_t *reg_gpio_tdi = (volatile uint32_t *)0x20000910; // gpio_cfg19
 #else
 #define PIN_JTAG_TMS GPIO_PIN_0
 #define PIN_JTAG_TCK GPIO_PIN_1
@@ -336,7 +358,7 @@ static void show_map(const UsbGamepadMap *map) {
 }
 
 void set_led(int pin, int on) {
-#ifdef M0S_DOCK
+#if defined(M0S_DOCK) || defined(MINI20K_BL618)
   // only M0S dock has those leds
   if(on) bflb_gpio_reset(gpio, pin);
   else   bflb_gpio_set(gpio, pin);
@@ -1274,6 +1296,13 @@ static struct bflb_device_s *spi_dev;
   #define SPI_PIN_MOSI  GPIO_PIN_3 /* out TDI */
   #define SPI_PIN_IRQ   GPIO_PIN_10/* in  UART RX, crossed */
   #define SPI_FREQUENCY 12000000   /* actually results in 13.3333MHz*/
+#elif defined(MINI20K_BL618)
+  #define SPI_PIN_CSN   GPIO_PIN_28 /* out */
+  #define SPI_PIN_SCK   GPIO_PIN_29 /* out */
+  #define SPI_PIN_MISO  GPIO_PIN_30 /* in  */
+  #define SPI_PIN_MOSI  GPIO_PIN_31 /* out */
+  #define SPI_PIN_IRQ   GPIO_PIN_27 /* in  */
+  #define SPI_FREQUENCY 12000000   /* actually results in 13.3333MHz*/
 #endif
 
 #ifndef SPI_FREQUENCY
@@ -1382,14 +1411,6 @@ extern void bl_show_flashinfo(void);
 
 #define CONSOLE_BAUDRATE 2000000
 
-#ifdef CONFIG_CONSOLE_WO
-extern void bflb_wo_set_console(struct bflb_device_s *dev);
-static struct bflb_device_s *wo;
-#else
-extern void bflb_uart_set_console(struct bflb_device_s *dev);
-static struct bflb_device_s *uart0;
-#endif
-
 #if (defined(CONFIG_LUA) || defined(CONFIG_BFLOG) || defined(CONFIG_FATFS))
 static struct bflb_device_s *rtc;
 #endif
@@ -1448,14 +1469,26 @@ static void peripheral_clock_init(void) {
   GLB_Swap_MCU_SPI_0_MOSI_With_MISO(0);
 }
 
-static void console_init() {
-  gpio = bflb_device_get_by_name("gpio");
-  
 #ifdef CONFIG_CONSOLE_WO
-  wo = bflb_device_get_by_name("wo");
-  bflb_wo_uart_init(wo, CONSOLE_BAUDRATE, PIN_UART_TX);
-  bflb_wo_set_console(wo);
+extern void bflb_wo_set_console(struct bflb_device_s *dev);
+
+static void console_init()
+{
+    struct bflb_device_s *wo;
+
+    wo = bflb_device_get_by_name("wo");
+    bflb_wo_uart_init(wo, CONFIG_CONSOLE_UART_BAUDRATE, GPIO_PIN_21);
+    bflb_wo_set_console(wo);
+}
 #else
+extern void bflb_uart_set_console(struct bflb_device_s *dev);
+
+static void console_init()
+{
+  struct bflb_device_s *gpio;
+  struct bflb_device_s *uart0;
+
+  gpio = bflb_device_get_by_name("gpio");
   bflb_gpio_uart_init(gpio, PIN_UART_TX, GPIO_UART_FUNC_UART0_TX);
   bflb_gpio_uart_init(gpio, PIN_UART_RX, GPIO_UART_FUNC_UART0_RX);
 
@@ -1473,45 +1506,103 @@ static void console_init() {
   
   bflb_uart_init(uart0, &cfg);
   bflb_uart_set_console(uart0);
-#endif
 }
+#endif
 
 #ifdef CONFIG_WIFI6
 static void wifi_init(void);
 #endif
+
+void ram_heap_init(void)
+{
+    size_t heap_len;
+
+    /* ram heap init */
+    if (mem_manager_init() != 0) {
+        __builtin_trap();
+    }
+
+    /* ocram heap init */
+    heap_len = ((size_t)&__HeapLimit - (size_t)&__HeapBase);
+    if (mm_register_heap(MM_HEAP_OCRAM_0, "OCRAM", MM_ALLOCATOR_TLSF, &__HeapBase, heap_len) == NULL) {
+        debugf("warning: OCRAM heap registration failed (%u bytes)\r\n", (unsigned int)heap_len);
+    }
+    /* This absolute linker symbol may be zero; retain the runtime check. */
+    volatile uintptr_t wram_heap_len = (uintptr_t)&_heap_wifi_size;
+    if (wram_heap_len != 0) {
+        if (mm_register_heap(MM_HEAP_WRAM_0, "WRAM", MM_ALLOCATOR_TLSF, &_heap_wifi_start, wram_heap_len) == NULL) {
+            debugf("warning: WRAM heap registration failed (%u bytes)\r\n", (unsigned int)wram_heap_len);
+        }
+    }
+
+#ifdef CONFIG_PSRAM
+    /* psram init */
+    if (board_psram_x8_init() != SUCCESS) {
+        puts("psram init fail !!!\r\n");
+        __builtin_trap();
+    }
+#endif
+
+    /* ram info dump */
+    debugf("dynamic memory init success\r\n"
+           "  ocram heap size: %d Kbyte \r\n",
+           ((size_t)&__HeapLimit - (size_t)&__HeapBase) / 1024);
+
+}
+
+enum bflb_rtc_32k_clk_type board_get_rtc_32k_clk_type(void)
+{
+    return BFLB_RTC_32K_CLK_RC;
+}
+
+static int board_flash_init(void)
+{
+#ifndef CONFIG_BOARD_FLASH_INIT_SKIP
+    int ret = bflb_flash_init();
+    if (ret != 0) {
+        return ret;
+    }
+#ifndef CONFIG_BOARD_FLASH_LOW_SPEED
+    /* Keep Flash setup before switching the system clock. */
+    board_set_flash_80m();
+#endif
+    return ret;
+#else
+    return 0;
+#endif
+}
+
 static void sntp_enable_dhcp_servers(void);
 static void sntp_start_from_task(void);
 
 static uintptr_t board_irq_flags;
 static int board_flash_ret = -1;
 
-static void board_sysinit_flash(const void *arg) {
+static void board_sysinit_flash(const void *arg)
+{
     (void)arg;
     board_irq_flags = bflb_irq_save();
-
-    /* flash init */
-    board_flash_ret = bflb_flash_init();
-    /* flash clock frequency increased to 80MHz */
-    board_set_flash_80m();
+    if (board_flash_init() != 0) {
+        /* Console and heap are not available yet. Enter the trap handler. */
+        __builtin_trap();
+    }
 }
 
 SYSINIT(board_flash, SI_SUB_HW, SI_ORDER_FIRST, board_sysinit_flash, NULL);
 
-static void board_sysinit_clock(const void *arg) {
+static void board_clock_init(const void *arg)
+{
     (void)arg;
-    /* system clock */
     system_clock_init();
-
-    bflb_rtc_init(NULL, BFLB_RTC_32K_CLK_RC);
-
+    bflb_rtc_init(NULL, board_get_rtc_32k_clk_type());
     peripheral_clock_init();
 }
 
-SYSINIT(board_clock, SI_SUB_CLOCK, SI_ORDER_FIRST, board_sysinit_clock, NULL);
+SYSINIT(board_clock, SI_SUB_CLOCK, SI_ORDER_FIRST, board_clock_init, NULL);
 
-static void board_sysinit_irq(const void *arg) {
+static void board_irq_init(const void *arg)
+{
     (void)arg;
-    /* irq init */
     bflb_irq_initialize();
 
 #ifdef CONFIG_WIFI6
@@ -1547,36 +1638,38 @@ static void board_sysinit_irq(const void *arg) {
 
 }
 
-SYSINIT(board_irq, SI_SUB_INTR, SI_ORDER_FIRST, board_sysinit_irq, NULL);
+SYSINIT(board_irq, SI_SUB_INTR, SI_ORDER_FIRST, board_irq_init, NULL);
 
-static void board_sysinit_console(const void *arg) {
+static void board_console_init(const void *arg)
+{
     (void)arg;
-    /* console init (uart or wo) */
+#ifndef CONFIG_BSP_CONSOLE_USB_CDC
     console_init();
+#endif
 }
 
-SYSINIT(board_console, SI_SUB_DRIVERS, SI_ORDER_FIRST, board_sysinit_console, NULL);
+SYSINIT(board_console, SI_SUB_DRIVERS, SI_ORDER_FIRST, board_console_init, NULL);
 
-static void board_sysinit_heap(const void *arg) {
-    size_t heap_len;
+static void board_heap_init(const void *arg)
+{
     (void)arg;
-
-    /* ram heap init */
-    mem_manager_init();
-    /* ocram heap init */
-    heap_len = ((size_t)&__HeapLimit - (size_t)&__HeapBase);
-    mm_register_heap(MM_HEAP_OCRAM_0, "OCRAM", MM_ALLOCATOR_TLSF, &__HeapBase, heap_len);
-    mm_register_heap(MM_HEAP_WRAM_0, "WRAM", MM_ALLOCATOR_TLSF, &_heap_wifi_start, (uintptr_t)&_heap_wifi_size);
-
-    debugf("\r\ndynamic memory init success");
-    debugf("ocram heap size: %d Kbyte",((size_t)&__HeapLimit - (size_t)&__HeapBase) / 1024);
-
-    mm_heap_set_any_alloc_order(any_alloc_order, sizeof(any_alloc_order) / sizeof(any_alloc_order[0]));
+    ram_heap_init();
+#if defined(CONFIG_PSRAM) || defined(CONFIG_PSRAM_XIP)
+    ram_psram_heap_init();
+#endif
+    if (mm_heap_set_any_alloc_order(any_alloc_order, sizeof(any_alloc_order) / sizeof(any_alloc_order[0])) != 0) {
+        __builtin_trap();
+    }
+    if (kfree_size(0) == 0) {
+        puts("heap init failed: no usable memory\r\n");
+        __builtin_trap();
+    }
 }
 
-SYSINIT(board_heap, SI_SUB_DRIVERS, SI_ORDER_SECOND, board_sysinit_heap, NULL);
+SYSINIT(board_heap, SI_SUB_DRIVERS, SI_ORDER_SECOND, board_heap_init, NULL);
 
-static void bl_show_log(void) {
+void bl_show_log(void)
+{
     puts("\r\n");
     puts("  ____               __  __      _       _       _     \r\n");
     puts(" |  _ \\             / _|/ _|    | |     | |     | |    \r\n");
@@ -1585,20 +1678,23 @@ static void bl_show_log(void) {
     puts(" | |_) | (_) | |_| | | | || (_| | | (_) | | (_| | |_) |\r\n");
     puts(" |____/ \\___/ \\__,_|_| |_| \\__,_|_|\\___/|_|\\__,_|_.__/ \r\n");
     puts("\r\n");
-    puts("Build:" __TIME__ ", " __DATE__ "\r\n");
+    puts("Build:" BFLB_BUILD_TIME ", " BFLB_BUILD_DATE "\r\n");
     puts("Copyright (c) 2022 Bouffalolab team\r\n");
 }
 
-static const char *bl_sys_version(const char ***ctx) {
+const char *bl_sys_version(const char ***ctx)
+{
     extern uint8_t _version_info_section_start;
     extern uint8_t _version_info_section_end;
     const char **const version_section_start = (const char **)&_version_info_section_start;
     const char **const version_section_end = (const char **)&_version_info_section_end;
     const char *version_str;
 
+    //init
     if (NULL == (*ctx)) {
         (*ctx) = version_section_start;
     }
+    //check the end
     if (version_section_end == (*ctx)) {
         return NULL;
     }
@@ -1607,7 +1703,8 @@ static const char *bl_sys_version(const char ***ctx) {
     return version_str;
 }
 
-static void bl_show_component_version(void) {
+void bl_show_component_version(void)
+{
     const char *version_str;
     const char **ctx = NULL;
     bflb_verinf_t version = { 0 };
@@ -1628,7 +1725,8 @@ static void bl_show_component_version(void) {
     }
 }
 
-static void bl_show_chipinfo(void) {
+void bl_show_chipinfo(void)
+{
     bflb_efuse_device_info_type device_info;
     bflb_efuse_get_device_info(&device_info);
 
@@ -1639,39 +1737,46 @@ static void bl_show_chipinfo(void) {
     printf("version          A%d\r\n", device_info.version);
 }
 
-static void board_sysinit_services(const void *arg) {
+static void board_services_init(const void *arg)
+{
     uint32_t xtal_value = 0;
     (void)arg;
 
-    /* boot info dump */
     bl_show_log();
-    /* version info dump */
     bl_show_component_version();
-
-    /* chip info dump */
     bl_show_chipinfo();
-
-    /* flash info dump */
     bl_show_flashinfo();
-    if (board_flash_ret != 0) {
-          debugf("flash init fail !!!");
-        }
 
-    debugf("uart  sig1:%08x, sig2:%08x", getreg32(GLB_BASE + GLB_UART_CFG1_OFFSET), getreg32(GLB_BASE + GLB_UART_CFG2_OFFSET));
-    debugf("clock gen1:%08x, gen2:%08x", getreg32(GLB_BASE + GLB_CGEN_CFG1_OFFSET), getreg32(GLB_BASE + GLB_CGEN_CFG2_OFFSET));
+    debugf("uart  sig1:%08x, sig2:%08x\r\n", getreg32(GLB_BASE + GLB_UART_CFG1_OFFSET), getreg32(GLB_BASE + GLB_UART_CFG2_OFFSET));
+    debugf("clock gen1:%08x, gen2:%08x\r\n", getreg32(GLB_BASE + GLB_CGEN_CFG1_OFFSET), getreg32(GLB_BASE + GLB_CGEN_CFG2_OFFSET));
     HBN_Get_Xtal_Value(&xtal_value);
-    debugf("xtal:%dHz(%s)", xtal_value, ((getreg32(AON_BASE + AON_XTAL_CFG_OFFSET) >> 3) & 0x01) ? "oscillator" : "crystal");
+    debugf("xtal:%dHz(%s)\r\n", xtal_value, ((getreg32(AON_BASE + AON_XTAL_CFG_OFFSET) >> 3) & 0x01) ? "oscillator" : "crystal");
+
 
     log_start();
-
 #if (defined(CONFIG_LUA) || defined(CONFIG_BFLB_LOG) || defined(CONFIG_FATFS))
     rtc = bflb_device_get_by_name("rtc");
 #endif
-
     bflb_sec_mutex_init();
 }
 
-SYSINIT(board_services, SI_SUB_DRIVERS, SI_ORDER_THIRD, board_sysinit_services, NULL);
+SYSINIT(board_services, SI_SUB_DRIVERS, SI_ORDER_THIRD, board_services_init, NULL);
+
+static void board_console_finish(void)
+{
+#ifdef CONFIG_BSP_CONSOLE_USB_CDC
+    usb_console_init();
+#endif
+#if !defined(CONFIG_BOARD_FLASH_INIT_SKIP) && !defined(CONFIG_BOARD_FLASH_LOW_SPEED)
+    uint32_t flash_clock = bflb_clk_get_peripheral_clock(BFLB_DEVICE_TYPE_FLASH, 0);
+    if (flash_clock < 80000000U) {
+        debugf("\033[1;31m[WARN] Flash clock did not reach 80 MHz (configured: %u MHz)\033[0m\r\n",
+               (unsigned int)(flash_clock / 1000000U));
+    }
+#endif
+    debugf("board init done\r\n");
+    debugf("===========================\r\n");
+}
 
 static void board_sysinit_finish(const void *arg) {
     (void)arg;
@@ -1684,14 +1789,77 @@ static void board_sysinit_finish(const void *arg) {
 
 SYSINIT(board_finish, SI_SUB_DRIVERS, SI_ORDER_FOURTH, board_sysinit_finish, NULL);
 
-#ifndef CONFIG_WIFI6
-static void board_sysinit_net(const void *arg) {
-    (void)arg;
-    _tcpip_init(NULL, NULL);
+#if defined(MINI20K_BL618) && defined(ENABLE_ROCKER)
+static const uint8_t rocker_pin[] = { PIN_ROCKER_CLICK, PIN_ROCKER_UP, PIN_ROCKER_DOWN };
+static uint8_t rocker_previous_pressed;
+static int rocker_active = -1;
+static bool rocker_reported;
+static TickType_t rocker_check_time;
+
+static void rocker_timer_handler(TimerHandle_t timer) {
+  uint8_t pressed = 0;
+  TickType_t now = xTaskGetTickCount();
+  (void)timer;
+
+  for (int i = 0; i < 3; i++) {
+    if (!bflb_gpio_read(gpio, rocker_pin[i]))
+      pressed |= (uint8_t)(1u << i);
+    if ((pressed & (1u << i)) && !(rocker_previous_pressed & (1u << i))) {
+      rocker_active = i;
+      rocker_reported = false;
+      rocker_check_time = now;
+    }
+  }
+  rocker_previous_pressed = pressed;
+
+  if (rocker_active < 0 ||
+      now - rocker_check_time < pdMS_TO_TICKS(rocker_reported ? 100 : 10))
+    return;
+
+  if (!(pressed & (1u << rocker_active))) {
+    menu_notify(MENU_EVENT_KEY_RELEASE);
+    rocker_active = -1;
+  } else {
+    if (!rocker_reported) {
+      if (rocker_active == 0) {
+        menu_notify(osd_is_visible() ? MENU_EVENT_SELECT : MENU_EVENT_ROCKER);
+      } else {
+        bool swap = inifile_config_get_int("menu", "rocker", 0) != 0;
+        menu_notify((rocker_active == 1) != swap ? MENU_EVENT_UP : MENU_EVENT_DOWN);
+      }
+      rocker_reported = true;
+    }
+    rocker_check_time = now;
+  }
 }
 
-SYSINIT(board_net, SI_SUB_NET, SI_ORDER_FIRST, board_sysinit_net, NULL);
+static void rocker_init(void) {
+  debugf("Initializing ROCKER");
+  for (int i = 0; i < 3; i++) {
+    bflb_gpio_init(gpio, rocker_pin[i], GPIO_INPUT | GPIO_PULLUP | GPIO_SMT_EN);
+    if (!bflb_gpio_read(gpio, rocker_pin[i]))
+      rocker_previous_pressed |= (uint8_t)(1u << i);
+  }
+
+  /* Poll rather than sharing the FPGA SPI interrupt's GPIO IRQ. */
+  TimerHandle_t timer = xTimerCreate("Rocker timer", pdMS_TO_TICKS(10), pdTRUE,
+                                     NULL, rocker_timer_handler);
+  if (timer == NULL || xTimerStart(timer, 0) != pdPASS) {
+    debugf("Failed to start ROCKER timer");
+    abort();
+  }
+}
 #endif
+
+#if IS_ENABLED(CONFIG_COMPAT_V2)
+void board_init(void)
+{
+    debugf("[W] deprecated: %s() is handled by SYSINIT, will be removed in Bouffalo SDK v3\r\n", __func__);
+}
+
+#endif /* IS_ENABLED(CONFIG_COMPAT_V2) */
+
+static struct bflb_device_s *uart0;
 
 void mcu_hw_init(void) {
   debugf("\r\n\r\n" LOGO "        FPGA Companion for BL616\r\n\r\n");
@@ -1733,14 +1901,23 @@ void mcu_hw_init(void) {
   /* configure JTAGSEL_n */
   bflb_gpio_init(gpio, PIN_JTAGSEL, GPIO_OUTPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_3);
   bflb_gpio_reset(gpio, PIN_JTAGSEL);
+#elif defined(MINI20K_BL618)
+  // init on-board LED
+  bflb_gpio_init(gpio, GPIO_PIN_24, GPIO_OUTPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_0);
+  // leds on
+  bflb_gpio_set(gpio, GPIO_PIN_24);
+/* configure USB multiplex for MINI20K_BL618 facing USB-C connector*/
+  bflb_gpio_init(gpio, PIN_USBSEL, GPIO_OUTPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_3);
+  bflb_gpio_set(gpio, PIN_USBSEL);
 #endif
   mcu_hw_spi_init();
 
-#ifndef CONFIG_CONSOLE_WO
-  uart0 = bflb_device_get_by_name("uart0");
-  shell_init_with_task(uart0);
+#if defined(MINI20K_BL618) && defined(ENABLE_ROCKER)
+  rocker_init();
 #endif
 
+  uart0 = bflb_device_get_by_name("uart0");
+  shell_init_with_task(uart0);
 #ifdef CONFIG_WIFI6
   wifi_init();
 #endif
@@ -1770,7 +1947,6 @@ void stop_hid(void) {
   }
  }
 
-extern void hid_keyboard_init(uint8_t busid, uintptr_t reg_base);
 extern void bl_sys_reset_system(void);
 
 void mcu_hw_reset(void) {
@@ -2778,7 +2954,7 @@ void mcu_hw_jtag_set_pins(uint8_t dir, uint8_t data) {
    vTaskDelay(pdMS_TO_TICKS(250));
 
    bflb_irq_disable(gpio->irq_num);
-#if !defined(TANG_NANO20K) && !defined(TANG_NANO20K_V3923) && !defined(M0S_DOCK)
+#if !defined(TANG_NANO20K) && !defined(TANG_NANO20K_V3923) && !defined(M0S_DOCK) && !defined(MINI20K_BL618)
     bflb_gpio_deinit(gpio, SPI_PIN_MISO);
     bflb_gpio_deinit(gpio, SPI_PIN_MOSI);
     bflb_gpio_deinit(gpio, SPI_PIN_SCK);
@@ -2794,7 +2970,7 @@ void mcu_hw_jtag_set_pins(uint8_t dir, uint8_t data) {
     bflb_gpio_init(gpio, PIN_JTAG_TDO, GPIO_INPUT  | GPIO_FLOAT | GPIO_SMT_EN | GPIO_DRV_3);
     bflb_gpio_init(gpio, PIN_JTAG_TDI, GPIO_OUTPUT | GPIO_FLOAT | GPIO_SMT_EN | GPIO_DRV_3);
     bflb_gpio_init(gpio, PIN_JTAG_TMS, GPIO_OUTPUT | GPIO_FLOAT | GPIO_SMT_EN | GPIO_DRV_3);
-#if !defined(TANG_NANO20K) && !defined(TANG_NANO20K_V3923) && !defined(M0S_DOCK)
+#if !defined(TANG_NANO20K) && !defined(TANG_NANO20K_V3923) && !defined(M0S_DOCK) && !defined(MINI20K_BL618)
     bflb_gpio_set(gpio, PIN_JTAGSEL); // select JTAG mode
     sys_jtagsel(true);    
 #endif
@@ -3005,7 +3181,7 @@ void mcu_hw_fpga_resume_spi(void) {
   bflb_gpio_deinit(gpio, PIN_JTAG_TMS);
   bflb_gpio_deinit(gpio, PIN_JTAG_TDO);
 
-#if !defined(TANG_NANO20K) && !defined(TANG_NANO20K_V3923) && !defined(M0S_DOCK)
+#if !defined(TANG_NANO20K) && !defined(TANG_NANO20K_V3923) && !defined(M0S_DOCK) && !defined(MINI20K_BL618)
   bflb_gpio_init(gpio, SPI_PIN_MISO, GPIO_FUNC_SPI0 | GPIO_ALTERNATE | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_3);
   bflb_gpio_init(gpio, SPI_PIN_MOSI, GPIO_FUNC_SPI0 | GPIO_ALTERNATE | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_3);
   bflb_gpio_init(gpio, SPI_PIN_SCK, GPIO_FUNC_SPI0 | GPIO_ALTERNATE | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_3);

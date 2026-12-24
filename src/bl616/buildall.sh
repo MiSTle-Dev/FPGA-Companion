@@ -33,6 +33,10 @@ for b in "${boards[@]}"; do
         firmware_address=0x40000
         flash_config="buildall/flash_${b}.ini"
         case "$b" in
+                mini20k_bl618)
+                    firmware_address=0x0
+                    flash_config=buildall/flash_mini20k_bl618_cfg.ini
+                    ;;
                 m0sdock)
                     firmware_address=0x0
                     flash_config=buildall/flash_m0sdock_cfg.ini
