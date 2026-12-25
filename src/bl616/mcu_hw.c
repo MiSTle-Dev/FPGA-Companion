@@ -1200,14 +1200,15 @@ void usbh_xbox_stop(struct usbh_xbox *xbox_class) {
   menu_notify(MENU_EVENT_NONE);
 }
 
-static struct bflb_device_s *usb_dev;
+static struct bflb_device_s *usb_host_dev;
+void usb_dev(void);
 
 void usb_host(void) {
 
   usb_debugf("init usb hid host");
 
-  usb_dev = bflb_device_get_by_name(BFLB_NAME_USB_V2);
-  if (!usb_dev) {
+  usb_host_dev = bflb_device_get_by_name(BFLB_NAME_USB_V2);
+  if (!usb_host_dev) {
       usb_debugf("usb device not found");
       return;
   }
@@ -1231,7 +1232,7 @@ void usb_host(void) {
     usb_config.xbox_info[i].sem = xSemaphoreCreateBinary();
   }
 
-  usbh_initialize(0, usb_dev->reg_base, NULL);
+  usbh_initialize(0, usb_host_dev->reg_base, NULL);
 }
 
 uint8_t usbh_get_hport_active_config_index(struct usbh_hubport *hport)
@@ -1918,7 +1919,10 @@ void mcu_hw_init(void) {
 
   uart0 = bflb_device_get_by_name("uart0");
   shell_init_with_task(uart0);
-#ifdef CONFIG_WIFI6
+
+  usb_dev();
+
+  #ifdef CONFIG_WIFI6
   wifi_init();
 #endif
 
@@ -3857,3 +3861,48 @@ void usbh_asix_stop(struct usbh_asix *asix_class)
 //   be removed.
 // - CONSOLE60K GPIO 29/30 are the default TWI/DDC pins (FPGA L13/M13).
 // - MEGA138KPRO GPIO 27/28 are the default PLL1_TWI pins (FPGA K26/K25).
+
+#include "usbd_core.h"
+#include "dirtyjtag.h"
+#include "jtag_gpio.h"
+
+extern void usb_descriptors_init(uint8_t busid);
+
+static void usbd_event_handler(uint8_t busid, uint8_t event)
+{
+    (void)busid;
+    switch (event) {
+    case USBD_EVENT_RESET:
+        break;
+    case USBD_EVENT_CONFIGURED:
+        /* Kick off first read on both OUT endpoints */
+        dirtyjtag_start();
+        //uart_bridge_start();
+        break;
+    default:
+        break;
+    }
+}
+
+void usb_dev(void)
+{
+    struct bflb_device_s *usb_device_dev = bflb_device_get_by_name(BFLB_NAME_USB_V2);
+    if (!usb_device_dev) {
+        usb_debugf("usb device not found");
+        return;
+    }
+
+    usb_descriptors_init(0);
+    dirtyjtag_init(0);
+    //uart_bridge_usb_init(0);
+    usbd_initialize(0, usb_device_dev->reg_base, usbd_event_handler);
+    jtag_gpio_init();
+
+    /* Init UART1 for CDC bridge */
+    //uart_bridge_uart_init();
+    /* Create UART polling task */
+    //xTaskCreate(uart_task, "uart", 1024, NULL, 2, NULL);
+    while (1) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+    }
+ }
