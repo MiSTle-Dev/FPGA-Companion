@@ -1906,15 +1906,14 @@ void mcu_hw_init(void) {
   bflb_gpio_reset(gpio, PIN_JTAGSEL);
 #elif defined(MINI20K_BL618)
   // init on-board LED
-  bflb_gpio_init(gpio, GPIO_PIN_24, GPIO_OUTPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_0);
-  // leds off
-  bflb_gpio_reset(gpio, GPIO_PIN_24);
-/* configure USB multiplex for MINI20K_BL618 facing USB-C connector*/
+  bflb_gpio_init(gpio, PIN_LED, GPIO_OUTPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_0);
+  bflb_gpio_reset(gpio, PIN_LED);
+  /* configure USB multiplex for MINI20K_BL618 facing USB-C connector*/
   bflb_gpio_init(gpio, PIN_USBSEL, GPIO_OUTPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_3);
   bflb_gpio_set(gpio, PIN_USBSEL);
-  // init FPGA nRECONFIG high
-  bflb_gpio_init(gpio, PIN_LED, GPIO_OUTPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_0);
-  bflb_gpio_set(gpio, PIN_LED);
+  // init FPGA nRECONFIG
+  bflb_gpio_init(gpio, GPIO_PIN_23, GPIO_OUTPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_0);
+  bflb_gpio_set(gpio, GPIO_PIN_23);
 #endif
   mcu_hw_spi_init();
 
@@ -1925,9 +1924,12 @@ void mcu_hw_init(void) {
   uart0 = bflb_device_get_by_name("uart0");
   shell_init_with_task(uart0);
 
+// support JTAG programming via USB-C
+#if defined(M0S_DOCK) || defined(MINI20K_BL618)
   usb_dev();
+#endif
 
-  #ifdef CONFIG_WIFI6
+#ifdef CONFIG_WIFI6
   wifi_init();
 #endif
 
@@ -3921,7 +3923,7 @@ void usb_dev(void)
         bflb_irq_disable(usb_device_dev->irq_num);
         if (xSemaphoreTake(usb_configured_sem, 0) != pdTRUE) {
             usbd_deinitialize(0);
-            set_led(PIN_LED,1); // LED off
+            set_led(PIN_LED,0); // LED off
             return;
         }
         bflb_irq_enable(usb_device_dev->irq_num);
