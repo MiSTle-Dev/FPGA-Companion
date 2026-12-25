@@ -115,6 +115,7 @@
 #include "./sdc_direct.h"
 #define PIN_UART_TX  GPIO_PIN_21
 #define PIN_UART_RX  GPIO_PIN_22
+#define PIN_LED GPIO_PIN_27
 #elif TANG_MEGA138KPRO
 #warning "Building for TANG_MEGA138KPRO internal BL616"
 #define BOARD_NAME "Mega138kPro"
@@ -145,6 +146,7 @@
 #include "../jtag.h"
 #include "./sdc_direct.h"
 #define PIN_USBSEL   GPIO_PIN_26
+#define PIN_LED      GPIO_PIN_24
 #define PIN_UART_TX  GPIO_PIN_21
 #define PIN_UART_RX  GPIO_PIN_22
 #else
@@ -1869,11 +1871,11 @@ void mcu_hw_init(void) {
 
 #if defined(M0S_DOCK)
   // init on-board LEDs
-  bflb_gpio_init(gpio, GPIO_PIN_27, GPIO_OUTPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_0);
+  bflb_gpio_init(gpio, PIN_LED, GPIO_OUTPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_0);
   bflb_gpio_init(gpio, GPIO_PIN_28, GPIO_OUTPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_0);
   // both leds off
-  bflb_gpio_set(gpio, GPIO_PIN_27);
-  bflb_gpio_set(gpio, GPIO_PIN_28);
+  bflb_gpio_reset(gpio, PIN_LED);
+  bflb_gpio_reset(gpio, GPIO_PIN_28);
 #elif defined(TANG_NANO20K)|| defined(TANG_NANO20K_V3923)
   /* configure JTAGSEL_n */
 #elif defined(TANG_MEGA138KPRO)
@@ -1905,11 +1907,14 @@ void mcu_hw_init(void) {
 #elif defined(MINI20K_BL618)
   // init on-board LED
   bflb_gpio_init(gpio, GPIO_PIN_24, GPIO_OUTPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_0);
-  // leds on
-  bflb_gpio_set(gpio, GPIO_PIN_24);
+  // leds off
+  bflb_gpio_reset(gpio, GPIO_PIN_24);
 /* configure USB multiplex for MINI20K_BL618 facing USB-C connector*/
   bflb_gpio_init(gpio, PIN_USBSEL, GPIO_OUTPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_3);
   bflb_gpio_set(gpio, PIN_USBSEL);
+  // init FPGA nRECONFIG high
+  bflb_gpio_init(gpio, PIN_LED, GPIO_OUTPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_0);
+  bflb_gpio_set(gpio, PIN_LED);
 #endif
   mcu_hw_spi_init();
 
@@ -3868,17 +3873,23 @@ void usbh_asix_stop(struct usbh_asix *asix_class)
 
 extern void usb_descriptors_init(uint8_t busid);
 
+static StaticSemaphore_t usb_configured_storage;
+static SemaphoreHandle_t usb_configured_sem;
+
 static void usbd_event_handler(uint8_t busid, uint8_t event)
 {
     (void)busid;
     switch (event) {
     case USBD_EVENT_RESET:
         break;
-    case USBD_EVENT_CONFIGURED:
-        /* Kick off first read on both OUT endpoints */
+    case USBD_EVENT_CONFIGURED: {
+        BaseType_t higher_priority_task_woken = pdFALSE;
+        jtag_gpio_init();
         dirtyjtag_start();
-        //uart_bridge_start();
+        xSemaphoreGiveFromISR(usb_configured_sem, &higher_priority_task_woken);
+        portYIELD_FROM_ISR(higher_priority_task_woken);
         break;
+    }
     default:
         break;
     }
@@ -3892,16 +3903,31 @@ void usb_dev(void)
         return;
     }
 
+    usb_configured_sem = xSemaphoreCreateBinaryStatic(&usb_configured_storage);
+    if (!usb_configured_sem) {
+        usb_debugf("usb configuration semaphore creation failed");
+        return;
+    }
     usb_descriptors_init(0);
     dirtyjtag_init(0);
-    //uart_bridge_usb_init(0);
-    usbd_initialize(0, usb_device_dev->reg_base, usbd_event_handler);
-    jtag_gpio_init();
 
-    /* Init UART1 for CDC bridge */
-    //uart_bridge_uart_init();
-    /* Create UART polling task */
-    //xTaskCreate(uart_task, "uart", 1024, NULL, 2, NULL);
+    if (usbd_initialize(0, usb_device_dev->reg_base, usbd_event_handler) != 0) {
+        usb_debugf("usb device initialization failed");
+        usbd_deinitialize(0);
+        return;
+    }
+
+    if (xSemaphoreTake(usb_configured_sem, pdMS_TO_TICKS(2000)) != pdTRUE) {
+        bflb_irq_disable(usb_device_dev->irq_num);
+        if (xSemaphoreTake(usb_configured_sem, 0) != pdTRUE) {
+            usbd_deinitialize(0);
+            set_led(PIN_LED,1); // LED off
+            return;
+        }
+        bflb_irq_enable(usb_device_dev->irq_num);
+    }
+
+    set_led(PIN_LED,1); // LED on
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
