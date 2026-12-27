@@ -540,6 +540,7 @@ char *sys_get_config(void) {
     return (char*)dst;
   }
   
+  mcu_hw_spi_end();
   return NULL;
 }
 
