@@ -81,6 +81,20 @@ disadvantages.
       - Only one device (no hub)
       - USB stack complex to use
 
+## Supported networking devices
+See also: [Networking](NETWORKING.md)
+
+| Type | Network device | BL616 | ESP32 | RP2040 / RP2350 |
+|---|---|:---:|:---:|:---:|
+| Built-in WiFi || ✅ ¹ | ✅ | ✅ ² |
+| USB Ethernet | Asix AX88772 (e.g. D-Link DUB-E100) | ✅ | ❌ | ✅ |
+| USB Ethernet | Realtek RTL8152 | ✅ | ❌ | ❌ |
+| USB WiFi | [ESP-Wifi](https://github.com/MiSTle-Dev/esp_wifi) dongle ³ (ESP32-KEY) | ❌ | ❌ | ✅ |
+
+¹ Needs an antenna. Stand-alone boards like the Sipeed M0S Dock include one, most BL616 integrated on Tang FPGA boards don't.  
+² Only the `-W` variants (Pico W, Pico 2 W).  
+³ Low speed USB serial device
+
 ## Related projects
 
 You might also want to check out the following related projects:
