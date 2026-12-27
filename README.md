@@ -82,6 +82,7 @@ disadvantages.
       - USB stack complex to use
 
 ## Supported networking devices
+See also: [Networking](NETWORKING.md)
 
 | Type | Network device | BL616 | ESP32 | RP2040 / RP2350 |
 |---|---|:---:|:---:|:---:|
