@@ -360,11 +360,9 @@ static void show_map(const UsbGamepadMap *map) {
 }
 
 void set_led(int pin, int on) {
-#if defined(M0S_DOCK) || defined(MINI20K_BL618)
   // only M0S dock has those leds
   if(on) bflb_gpio_reset(gpio, pin);
   else   bflb_gpio_set(gpio, pin);
-#endif
 }
 
 static struct usb_config {
@@ -3923,13 +3921,17 @@ void usb_dev(void)
         bflb_irq_disable(usb_device_dev->irq_num);
         if (xSemaphoreTake(usb_configured_sem, 0) != pdTRUE) {
             usbd_deinitialize(0);
+#ifdef PIN_LED
             set_led(PIN_LED,0); // LED off
+#endif
             return;
         }
         bflb_irq_enable(usb_device_dev->irq_num);
     }
 
+#ifdef PIN_LED
     set_led(PIN_LED,1); // LED on
+#endif
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
