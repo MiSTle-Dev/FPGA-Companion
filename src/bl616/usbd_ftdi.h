@@ -3,6 +3,8 @@
 
 #define JTAG_IN_EP 0x81
 #define JTAG_OUT_EP 0x02
+#define UART_IN_EP 0x83
+#define UART_OUT_EP 0x04
 
 void usbd_ftdi_add_interface(uint8_t busid, struct usbd_interface *intf);
 void jtag_mpsse_reset(void);

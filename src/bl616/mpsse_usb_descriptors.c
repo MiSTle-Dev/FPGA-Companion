@@ -51,8 +51,8 @@ static const uint8_t cdc_descriptor[] =
     ///////////////////////////////////////
     0x09,                              /* bLength */
     USB_DESCRIPTOR_TYPE_CONFIGURATION, /* bDescriptorType */
-    0x20, 0x00,                        /* wTotalLength */
-    0x01,                              /* bNumInterfaces */
+    0x37, 0x00,                        /* wTotalLength */
+    0x02,                              /* bNumInterfaces */
     0x01,                              /* bConfigurationValue */
     0x00,                              /* iConfiguration */
     0x80,                              /* bmAttributes: bus-powered, no remote wakeup */
@@ -87,6 +87,31 @@ static const uint8_t cdc_descriptor[] =
     0x07,                         /* bLength */
     USB_DESCRIPTOR_TYPE_ENDPOINT, /* bDescriptorType */
     0x02,                         /* bEndpointAddress */
+    0x02,                         /* bmAttributes */
+    0x40, 0x00,                   /* wMaxPacketSize */
+    0x01,                         /* bInterval */
+
+    /* Channel B: dummy UART so that hosts see a complete FT2232 */
+    0x09,                          /* bLength */
+    USB_DESCRIPTOR_TYPE_INTERFACE, /* bDescriptorType */
+    0x01,                          /* bInterfaceNumber */
+    0x00,                          /* bAlternateSetting */
+    0x02,                          /* bNumEndpoints */
+    0xff,                          /* bInterfaceClass */
+    0xff,                          /* bInterfaceSubClass */
+    0xff,                          /* bInterfaceProtocol */
+    0x02,                          /* iInterface */
+
+    0x07,                         /* bLength */
+    USB_DESCRIPTOR_TYPE_ENDPOINT, /* bDescriptorType */
+    0x83,                         /* bEndpointAddress */
+    0x02,                         /* bmAttributes */
+    0x40, 0x00,                   /* wMaxPacketSize */
+    0x01,                         /* bInterval */
+
+    0x07,                         /* bLength */
+    USB_DESCRIPTOR_TYPE_ENDPOINT, /* bDescriptorType */
+    0x04,                         /* bEndpointAddress */
     0x02,                         /* bmAttributes */
     0x40, 0x00,                   /* wMaxPacketSize */
     0x01,                         /* bInterval */

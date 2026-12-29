@@ -3899,11 +3899,22 @@ static uint64_t mpsse_last_send;
 static void mpsse_out_cb(uint8_t busid, uint8_t ep, uint32_t length);
 static void mpsse_in_cb(uint8_t busid, uint8_t ep, uint32_t length);
 
+/* FTDI channel B is a dummy UART: data is discarded, only status is reported */
+static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t uart_out[MPSSE_USB_MPS];
+static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t uart_in[2];
+static volatile bool uart_in_busy;
+static uint64_t uart_last_send;
+
+static void uart_out_cb(uint8_t busid, uint8_t ep, uint32_t length);
+static void uart_in_cb(uint8_t busid, uint8_t ep, uint32_t length);
+
 static struct usbd_endpoint mpsse_endpoints[] = {
     { .ep_addr = JTAG_OUT_EP, .ep_cb = mpsse_out_cb },
     { .ep_addr = JTAG_IN_EP, .ep_cb = mpsse_in_cb },
+    { .ep_addr = UART_OUT_EP, .ep_cb = uart_out_cb },
+    { .ep_addr = UART_IN_EP, .ep_cb = uart_in_cb },
 };
-static struct usbd_interface mpsse_interfaces[1];
+static struct usbd_interface mpsse_interfaces[2];
 
 static void mpsse_check_usb(int result)
 {
@@ -3954,6 +3965,42 @@ static void mpsse_send_in(void)
     bflb_irq_restore(flags);
 }
 
+static void uart_rearm(void)
+{
+    mpsse_check_usb(usbd_ep_start_read(0, UART_OUT_EP, uart_out, sizeof(uart_out)));
+}
+
+static void uart_out_cb(uint8_t busid, uint8_t ep, uint32_t length)
+{
+    (void)busid;
+    (void)ep;
+    (void)length;
+    uart_rearm();
+}
+
+static void uart_in_cb(uint8_t busid, uint8_t ep, uint32_t length)
+{
+    (void)busid;
+    (void)ep;
+    (void)length;
+    uart_in_busy = false;
+}
+
+static void uart_send_status(void)
+{
+    uint64_t now = bflb_mtimer_get_time_ms();
+    uintptr_t flags = bflb_irq_save();
+    /* 16 ms is the FTDI default latency timer */
+    if (mpsse_configured && !uart_in_busy && now - uart_last_send >= 16) {
+        uart_in[0] = 0x31;
+        uart_in[1] = 0x60;
+        uart_in_busy = true;
+        uart_last_send = now;
+        mpsse_check_usb(usbd_ep_start_write(0, UART_IN_EP, uart_in, sizeof(uart_in)));
+    }
+    bflb_irq_restore(flags);
+}
+
 void uart1_purge(uint8_t request)
 {
     (void)request;
@@ -3967,12 +4014,14 @@ static void usbd_event_handler(uint8_t busid, uint8_t event)
         mpsse_configured = false;
         mpsse_out_armed = false;
         mpsse_in_busy = false;
+        uart_in_busy = false;
         jtag_mpsse_reset();
         break;
     case USBD_EVENT_CONFIGURED: {
         BaseType_t higher_priority_task_woken = pdFALSE;
         mpsse_configured = true;
         bl616_jtag_rearm();
+        uart_rearm();
         xSemaphoreGiveFromISR(usb_configured_sem, &higher_priority_task_woken);
         portYIELD_FROM_ISR(higher_priority_task_woken);
         break;
@@ -3999,6 +4048,7 @@ void usb_dev(void)
     jtag_ringbuffer_init();
     jtag_gpio_init();
     usbd_ftdi_add_interface(0, &mpsse_interfaces[0]);
+    usbd_ftdi_add_interface(0, &mpsse_interfaces[1]);
     for (unsigned i = 0; i < sizeof(mpsse_endpoints) / sizeof(mpsse_endpoints[0]); i++) {
         usbd_add_endpoint(0, &mpsse_endpoints[i]);
     }
@@ -4027,6 +4077,7 @@ void usb_dev(void)
     while (1) {
         jtag_process();
         mpsse_send_in();
+        uart_send_status();
         /* Sleeping here would limit JTAG throughput to one batch per tick. */
         taskYIELD();
     }
