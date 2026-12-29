@@ -273,7 +273,7 @@ static void at_wifi_task(__attribute__((unused)) void *parms) {
 void at_wifi_init(void) {
   debugf("AT WIFI init");
 
-#if defined(M0S_DOCK) || defined(TANG_CONSOLE60K) || defined(TANG_MEGA60K)
+#if defined(MINI20K_BL618) || defined(M0S_DOCK) || defined(TANG_CONSOLE60K) || defined(TANG_MEGA60K)
   mcu_hw_wifi_auto_connect();
 #endif
 
