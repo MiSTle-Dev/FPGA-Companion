@@ -1207,7 +1207,7 @@ void usbh_xbox_stop(struct usbh_xbox *xbox_class) {
 }
 
 static struct bflb_device_s *usb_host_dev;
-void usb_dev(void);
+void usb_jtag_programmer(void);
 
 void usb_host(void) {
 
@@ -1930,7 +1930,7 @@ void mcu_hw_init(void) {
 
 // support JTAG programming via USB-C
 #if defined(M0S_DOCK) || defined(MINI20K_BL618)
-  usb_dev();
+  usb_jtag_programmer();
 #endif
 
 #ifdef CONFIG_WIFI6
@@ -4031,7 +4031,7 @@ static void usbd_event_handler(uint8_t busid, uint8_t event)
     }
 }
 
-void usb_dev(void)
+void usb_jtag_programmer(void)
 {
     struct bflb_device_s *usb_device_dev = bflb_device_get_by_name(BFLB_NAME_USB_V2);
     if (!usb_device_dev) {
@@ -4078,7 +4078,6 @@ void usb_dev(void)
         jtag_process();
         mpsse_send_in();
         uart_send_status();
-        /* Sleeping here would limit JTAG throughput to one batch per tick. */
         taskYIELD();
     }
  }
