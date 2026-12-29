@@ -4027,6 +4027,7 @@ void usb_dev(void)
     while (1) {
         jtag_process();
         mpsse_send_in();
-        vTaskDelay(pdMS_TO_TICKS(1));
+        /* Sleeping here would limit JTAG throughput to one batch per tick. */
+        taskYIELD();
     }
  }
