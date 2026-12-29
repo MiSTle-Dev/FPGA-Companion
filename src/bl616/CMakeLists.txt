@@ -64,9 +64,10 @@ target_sources(app PRIVATE
     ../jtag.c
     ../gowin.c
     sdc_direct.c
-    usb_descriptors.c
-    dirtyjtag.c
-    jtag_gpio.c
+    mpsse_jtag.c
+    mpsse_jtag_gpio.c
+    mpsse_usb_descriptors.c
+    usbd_ftdi.c
 )
 
 if(EXISTS "$ENV{BL_SDK_BASE}/VERSION")

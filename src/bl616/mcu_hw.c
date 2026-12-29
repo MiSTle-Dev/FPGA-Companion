@@ -192,6 +192,12 @@ volatile uint32_t *reg_gpio_tck = (volatile uint32_t *)0x200008c8; // gpio_cfg1
 volatile uint32_t *reg_gpio_tdo = (volatile uint32_t *)0x200008cc; // gpio_cfg2
 volatile uint32_t *reg_gpio_tdi = (volatile uint32_t *)0x200008d0; // gpio_cfg3
 #endif
+
+uint8_t mpsse_jtag_tms_pin(void) { return PIN_JTAG_TMS; }
+uint8_t mpsse_jtag_tck_pin(void) { return PIN_JTAG_TCK; }
+uint8_t mpsse_jtag_tdi_pin(void) { return PIN_JTAG_TDI; }
+uint8_t mpsse_jtag_tdo_pin(void) { return PIN_JTAG_TDO; }
+
 volatile uint32_t *reg_gpio0_31 = (volatile uint32_t *)0x20000ae4; // gpio_cfg136，Register Controlled GPIO Output Value
 
 #define xGPIO_INT_MASK    (1<<22) // GLB_REG_GPIO_0_INT_MASK
@@ -3868,24 +3874,105 @@ void usbh_asix_stop(struct usbh_asix *asix_class)
 // - MEGA138KPRO GPIO 27/28 are the default PLL1_TWI pins (FPGA K26/K25).
 
 #include "usbd_core.h"
-#include "dirtyjtag.h"
-#include "jtag_gpio.h"
+#include "ring_buffer.h"
+#include "mpsse_transport.h"
+#include "usbd_ftdi.h"
+#include "mpsse_jtag_gpio.h"
 
 extern void usb_descriptors_init(uint8_t busid);
 
 static StaticSemaphore_t usb_configured_storage;
 static SemaphoreHandle_t usb_configured_sem;
 
+#define MPSSE_USB_MPS 64
+extern Ring_Buffer_Type jtag_tx_rb;
+extern void jtag_ringbuffer_init(void);
+extern void jtag_process(void);
+
+static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t mpsse_out[MPSSE_USB_MPS];
+static USB_NOCACHE_RAM_SECTION USB_MEM_ALIGNX uint8_t mpsse_in[MPSSE_USB_MPS];
+static volatile bool mpsse_configured;
+static volatile bool mpsse_out_armed;
+static volatile bool mpsse_in_busy;
+static uint64_t mpsse_last_send;
+
+static void mpsse_out_cb(uint8_t busid, uint8_t ep, uint32_t length);
+static void mpsse_in_cb(uint8_t busid, uint8_t ep, uint32_t length);
+
+static struct usbd_endpoint mpsse_endpoints[] = {
+    { .ep_addr = JTAG_OUT_EP, .ep_cb = mpsse_out_cb },
+    { .ep_addr = JTAG_IN_EP, .ep_cb = mpsse_in_cb },
+};
+static struct usbd_interface mpsse_interfaces[1];
+
+static void mpsse_check_usb(int result)
+{
+    if (result < 0) {
+        usb_debugf("MPSSE USB transfer failed");
+    }
+}
+
+void bl616_jtag_rearm(void)
+{
+    if (mpsse_configured && !mpsse_out_armed) {
+        mpsse_out_armed = true;
+        mpsse_check_usb(usbd_ep_start_read(0, JTAG_OUT_EP, mpsse_out, sizeof(mpsse_out)));
+    }
+}
+
+static void mpsse_out_cb(uint8_t busid, uint8_t ep, uint32_t length)
+{
+    (void)busid;
+    (void)ep;
+    mpsse_out_armed = false;
+    bl616_jtag_receive(mpsse_out, length);
+}
+
+static void mpsse_in_cb(uint8_t busid, uint8_t ep, uint32_t length)
+{
+    (void)busid;
+    (void)ep;
+    (void)length;
+    mpsse_in_busy = false;
+}
+
+static void mpsse_send_in(void)
+{
+    uint64_t now = bflb_mtimer_get_time_ms();
+    uintptr_t flags = bflb_irq_save();
+    if (!mpsse_configured || mpsse_in_busy ||
+        (Ring_Buffer_Get_Length(&jtag_tx_rb) == 0 && now - mpsse_last_send < 1)) {
+        bflb_irq_restore(flags);
+        return;
+    }
+    mpsse_in[0] = 0x31;
+    mpsse_in[1] = 0x60;
+    uint32_t length = 2 + Ring_Buffer_Read(&jtag_tx_rb, mpsse_in + 2, MPSSE_USB_MPS - 2);
+    mpsse_in_busy = true;
+    mpsse_last_send = now;
+    mpsse_check_usb(usbd_ep_start_write(0, JTAG_IN_EP, mpsse_in, length));
+    bflb_irq_restore(flags);
+}
+
+void uart1_purge(uint8_t request)
+{
+    (void)request;
+}
+
 static void usbd_event_handler(uint8_t busid, uint8_t event)
 {
     (void)busid;
     switch (event) {
     case USBD_EVENT_RESET:
+        mpsse_configured = false;
+        mpsse_out_armed = false;
+        mpsse_in_busy = false;
+        jtag_mpsse_reset();
         break;
     case USBD_EVENT_CONFIGURED: {
         BaseType_t higher_priority_task_woken = pdFALSE;
-        jtag_gpio_init();
-        dirtyjtag_start();
+        mpsse_configured = true;
+        bl616_jtag_rearm();
         xSemaphoreGiveFromISR(usb_configured_sem, &higher_priority_task_woken);
         portYIELD_FROM_ISR(higher_priority_task_woken);
         break;
@@ -3909,7 +3996,12 @@ void usb_dev(void)
         return;
     }
     usb_descriptors_init(0);
-    dirtyjtag_init(0);
+    jtag_ringbuffer_init();
+    jtag_gpio_init();
+    usbd_ftdi_add_interface(0, &mpsse_interfaces[0]);
+    for (unsigned i = 0; i < sizeof(mpsse_endpoints) / sizeof(mpsse_endpoints[0]); i++) {
+        usbd_add_endpoint(0, &mpsse_endpoints[i]);
+    }
 
     if (usbd_initialize(0, usb_device_dev->reg_base, usbd_event_handler) != 0) {
         usb_debugf("usb device initialization failed");
@@ -3917,7 +4009,7 @@ void usb_dev(void)
         return;
     }
 
-    if (xSemaphoreTake(usb_configured_sem, pdMS_TO_TICKS(2000)) != pdTRUE) {
+    if (xSemaphoreTake(usb_configured_sem, pdMS_TO_TICKS(1000)) != pdTRUE) {
         bflb_irq_disable(usb_device_dev->irq_num);
         if (xSemaphoreTake(usb_configured_sem, 0) != pdTRUE) {
             usbd_deinitialize(0);
@@ -3933,6 +4025,8 @@ void usb_dev(void)
     set_led(PIN_LED,1); // LED on
 #endif
     while (1) {
-        vTaskDelay(pdMS_TO_TICKS(1000));
+        jtag_process();
+        mpsse_send_in();
+        vTaskDelay(pdMS_TO_TICKS(1));
     }
  }
