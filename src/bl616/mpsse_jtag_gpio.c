@@ -39,3 +39,8 @@ void bl616_jtag_gpio_init(void)
 {
     bl616_jtag_gpio_set(0, 0x0b);
 }
+
+void jtag_gpio_deinit(void)
+{
+    bl616_jtag_gpio_set(0, 0);
+}

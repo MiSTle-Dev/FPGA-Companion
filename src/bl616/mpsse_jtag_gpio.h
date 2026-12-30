@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 void jtag_gpio_init(void);
+void jtag_gpio_deinit(void);
 void bl616_jtag_gpio_init(void);
 void bl616_jtag_gpio_set(uint8_t value, uint8_t direction);
 uint8_t mpsse_jtag_tms_pin(void);

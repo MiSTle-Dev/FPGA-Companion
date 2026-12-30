@@ -4056,6 +4056,7 @@ void usb_jtag_programmer(void)
     if (usbd_initialize(0, usb_device_dev->reg_base, usbd_event_handler) != 0) {
         usb_debugf("usb device initialization failed");
         usbd_deinitialize(0);
+        jtag_gpio_deinit();
         return;
     }
 
@@ -4063,6 +4064,7 @@ void usb_jtag_programmer(void)
         bflb_irq_disable(usb_device_dev->irq_num);
         if (xSemaphoreTake(usb_configured_sem, 0) != pdTRUE) {
             usbd_deinitialize(0);
+            jtag_gpio_deinit();
 #ifdef PIN_LED
             set_led(PIN_LED,0); // LED off
 #endif
