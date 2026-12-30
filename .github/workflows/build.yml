@@ -28,7 +28,7 @@ jobs:
     env:
       TARGET_BOARD: ${{ matrix.board }}
       FIRMWARE_FILE: ${{ format('fpga_companion_{0}.{1}', matrix.board, matrix.family == 'bl616' && 'bin' || 'uf2') }}
-      FLASH_CONFIG: ${{ matrix.board == 'm0sdock' && 'flash_m0sdock_cfg.ini' || format('flash_{0}.ini', matrix.board) }}
+      FLASH_CONFIG: ${{ (matrix.board == 'm0sdock' || matrix.board == 'mini20k_bl618') && format('flash_{0}_cfg.ini', matrix.board) || format('flash_{0}.ini', matrix.board) }}
     strategy:
       fail-fast: false
       matrix:
@@ -40,6 +40,7 @@ jobs:
           - { board: mega60k,       family: bl616,  source: src/bl616, partner: bl616_fpga_partner_NeoDock.bin }
           - { board: mega138kpro,   family: bl616,  source: src/bl616, partner: tang_debugger_mega138kpro_tangdbg-v1.0_full.bin }
           - { board: primer25k,     family: bl616,  source: src/bl616, partner: tang_debugger_primer25k_tangdbg-v1.0_full.bin }
+          - { board: mini20k_bl618, family: bl616,  source: src/bl616, partner: '' }
           - { board: PICO,          family: rp2xxx, source: src/rp2040 }
           - { board: PICO2,         family: rp2xxx, source: src/rp2040 }
           - { board: WS2040ZERO,    family: rp2xxx, source: src/rp2040 }
