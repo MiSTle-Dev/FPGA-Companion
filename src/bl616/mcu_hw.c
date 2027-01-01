@@ -113,6 +113,7 @@
 #define BOARD_NAME "M0S Dock"
 #include "../jtag.h"
 #include "./sdc_direct.h"
+//#define PIN_nCFG     GPIO_PIN_29
 #define PIN_UART_TX  GPIO_PIN_21
 #define PIN_UART_RX  GPIO_PIN_22
 #define PIN_LED GPIO_PIN_27
@@ -146,6 +147,7 @@
 #include "../jtag.h"
 #include "./sdc_direct.h"
 #define PIN_USBSEL   GPIO_PIN_26
+#define PIN_nCFG     GPIO_PIN_23
 #define PIN_LED      GPIO_PIN_24
 #define PIN_UART_TX  GPIO_PIN_21
 #define PIN_UART_RX  GPIO_PIN_22
@@ -1880,8 +1882,12 @@ void mcu_hw_init(void) {
   // both leds off
   bflb_gpio_reset(gpio, PIN_LED);
   bflb_gpio_reset(gpio, GPIO_PIN_28);
+#ifdef PIN_nCFG 
+  // configure FPGA nRECONFIG to input as bidirectional pin
+  bflb_gpio_init(gpio, PIN_nCFG, GPIO_INPUT | GPIO_PULLUP | GPIO_SMT_EN);
+#endif
 #elif defined(TANG_NANO20K)|| defined(TANG_NANO20K_V3923)
-  /* configure JTAGSEL_n */
+  /* */
 #elif defined(TANG_MEGA138KPRO)
   /* LED6 enable */
   bflb_gpio_init(gpio, GPIO_PIN_20, GPIO_OUTPUT | GPIO_FLOAT | GPIO_SMT_EN | GPIO_DRV_3);
@@ -1915,9 +1921,8 @@ void mcu_hw_init(void) {
   /* configure USB multiplex for MINI20K_BL618 facing USB-C connector*/
   bflb_gpio_init(gpio, PIN_USBSEL, GPIO_OUTPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_3);
   bflb_gpio_set(gpio, PIN_USBSEL);
-  // init FPGA nRECONFIG
-  bflb_gpio_init(gpio, GPIO_PIN_23, GPIO_OUTPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_0);
-  bflb_gpio_set(gpio, GPIO_PIN_23);
+  // configure FPGA nRECONFIG to input as bidirectional pin
+  bflb_gpio_init(gpio, PIN_nCFG, GPIO_INPUT | GPIO_PULLUP | GPIO_SMT_EN);
 #endif
   mcu_hw_spi_init();
 
@@ -3178,13 +3183,22 @@ static void mcu_hw_jtag_init(void) {
 
 void mcu_hw_fpga_reconfig(bool run) {
   // trigger FPGA reconfiguration
+#ifdef PIN_nCFG 
+  bflb_gpio_deinit(gpio, PIN_nCFG);
+  bflb_gpio_init(gpio, PIN_nCFG, GPIO_OUTPUT | GPIO_PULLUP | GPIO_SMT_EN | GPIO_DRV_0);
+  bflb_gpio_reset(gpio, PIN_nCFG); vTaskDelay(pdMS_TO_TICKS(1));
+  bflb_gpio_set(gpio, PIN_nCFG); vTaskDelay(pdMS_TO_TICKS(100));
 
+  bflb_gpio_deinit(gpio, PIN_nCFG);
+  bflb_gpio_init(gpio, PIN_nCFG, GPIO_INPUT | GPIO_PULLUP | GPIO_SMT_EN);
+#else
   if(!jtag_open()) {
     jtag_debugf("FPGA not detected");
   } else {
     gowin_fpgaReset(); // JTAG-based reset/reconfig
    }
   jtag_close();
+#endif
 }
 
 void mcu_hw_fpga_resume_spi(void) {
@@ -3829,50 +3843,6 @@ void usbh_asix_stop(struct usbh_asix *asix_class)
       network_status &= ~(NETWORK_STATUS_UP | NETWORK_STATUS_HAS_ADDR | NETWORK_STATUS_TCP_CONNECTED);
 }
 
-// BL616 MPU pin mapping
-//
-// GPIO | M0S Dock | Nano20K     | Nano20K v3923 | Console60K    | Mega138K Pro | Mega60K  | Primer25K
-// -----+----------+-------------+---------------+---------------+--------------+----------+-----------
-//    0 | TMS      | CSN         | CSN           | TMS/CSN       | TMS/CSN      | TMS/CSN  | TMS/CSN
-//    1 | TCK      | SCK         | SCK           | TCK/SCK       | TCK/SCK      | TCK/SCK  | TCK/SCK
-//    2 | BOOT     | MISO/BOOT   | BOOT          | TDO/MISO/BOOT | TDO/MISO/BOOT| TDO/MISO/BOOT | TDO/MISO/BOOT
-//    3 | TDI      | MOSI        | -             | TDI/MOSI      | TDI/MOSI     | TDI/MOSI | TDI/MOSI
-//    4 | -        | -           | -             | -             | -            | -        | -
-//    5 | -        | -           | -             | -             | -            | -        | -
-//    6 | -        | -           | -             | -             | -            | -        | -
-//    7 | -        | -           | -             | -             | -            | -        | -
-//    8 | -        | -           | -             | -             | -            | -        | -
-//    9 | -        | -           | -             | -             | -            | -        | -
-//   10 | MISO     | TCK         | TCK           | -             | JTAGSEL      | -        | SPI IRQn
-//   11 | MOSI     | UART TX     | UART TX       | -             | SPI IRQn     | -        | JTAGSEL
-//   12 | CSN      | TDI         | TDI           | -             | -            | -        | UART TX (S3)
-//   13 | SCK      | SPI IRQn    | SPI IRQn      | -             | -            | -        | -
-//   14 | SPI IRQn | TDO         | TDO           | -             | -            | -        | -
-//   15 | -        | -           | -             | -             | -            | -        | -
-//   16 | -        | TMS         | TMS           | TF_SDIO_SEL   | -            | PWR_KEY  | -
-//   17 | -        | -           | -             | -             | -            | ModeSel  | -
-//   18 | -        | -           | -             | -             | -            | -        | -
-//   19 | -        | -           | -             | -             | -            | -        | -
-//   20 | TDO      | UART RX     | UART RX       | -             | LED6         | UART RX  | LED6
-//   21 | UART TX  | SDA         | SDA           | USB-C SBU1    | -            | I2C SDA  | -
-//   22 | UART RX  | SCL         | SCL           | UART RX       | UART RX      | UART TX  | UART RX
-//   23 | -        | -           | -             | -             | -            | -        | -
-//   24 | -        | -           | -             | -             | -            | -        | -
-//   25 | -        | -           | -             | -             | -            | -        | -
-//   26 | -        | -           | -             | -             | -            | -        | -
-//   27 | LED1     | -           | MOSI          | SPI IRQn      | SDA          | SPI IRQn | -
-//   28 | LED2     | -           | -             | JTAGSEL       | UART TX      | JTAGSEL  | -
-//   29 | -        | -           | -             | DDC DAT       | -            | SDA PLL  | -
-//   30 | -        | -           | MISO          | UART TX       | -            | SCL PLL  | -
-//
-// Notes:
-// - GPIO 13 (NANO20K) and GPIO 10/11/27 (Tang boards) are the default UART pins
-//   of the board and are re-used as SPI IRQn / JTAGSEL, the UART is crossed.
-// - TANG_PRIMER25K GPIO 12 is accessible at button S3, capacitor C22 needs to
-//   be removed.
-// - CONSOLE60K GPIO 29/30 are the default TWI/DDC pins (FPGA L13/M13).
-// - MEGA138KPRO GPIO 27/28 are the default PLL1_TWI pins (FPGA K26/K25).
-
 #include "usbd_core.h"
 #include "ring_buffer.h"
 #include "mpsse_transport.h"
@@ -3990,7 +3960,6 @@ static void uart_send_status(void)
 {
     uint64_t now = bflb_mtimer_get_time_ms();
     uintptr_t flags = bflb_irq_save();
-    /* 16 ms is the FTDI default latency timer */
     if (mpsse_configured && !uart_in_busy && now - uart_last_send >= 16) {
         uart_in[0] = 0x31;
         uart_in[1] = 0x60;
@@ -4057,6 +4026,9 @@ void usb_jtag_programmer(void)
         usb_debugf("usb device initialization failed");
         usbd_deinitialize(0);
         jtag_gpio_deinit();
+#if defined(MINI20K_BL618)
+        bflb_gpio_reset(gpio, PIN_USBSEL);
+#endif
         return;
     }
 
@@ -4065,6 +4037,9 @@ void usb_jtag_programmer(void)
         if (xSemaphoreTake(usb_configured_sem, 0) != pdTRUE) {
             usbd_deinitialize(0);
             jtag_gpio_deinit();
+#if defined(MINI20K_BL618)
+            bflb_gpio_reset(gpio, PIN_USBSEL);
+#endif
 #ifdef PIN_LED
             set_led(PIN_LED,0); // LED off
 #endif
@@ -4083,3 +4058,51 @@ void usb_jtag_programmer(void)
         taskYIELD();
     }
  }
+
+// BL616 MPU pin mapping
+//
+// GPIO | M0S Dock | Nano20K     | Nano20K v3923 | Console60K    | Mega138K Pro | Mega60K  |Primer25K| BL618 M
+// -----+----------+-------------+---------------+---------------+--------------+----------+---------+--------
+//    0 | TMS      | CSN         | CSN           | TMS/CSN       | TMS/CSN      | TMS/CSN  | TMS/CSN | UP
+//    1 | TCK      | SCK         | SCK           | TCK/SCK       | TCK/SCK      | TCK/SCK  | TCK/SCK | DOWN
+//    2 | BOOT     | MISO/BOOT   | BOOT          | TDO/MISO/BOOT | TDO/MISO/BOOT|TDO/MISO/B|TDO/MISO/B|BOOT/SELECT
+//    3 | TDI      | MOSI        | -             | TDI/MOSI      | TDI/MOSI     | TDI/MOSI | TDI/MOSI|-
+//    4 | -        | -           | -             | -             | -            | -        | -       |PSRAM
+//    5 | -        | -           | -             | -             | -            | -        | -       |PSRAM
+//    6 | -        | -           | -             | -             | -            | -        | -       |PSRAM
+//    7 | -        | -           | -             | -             | -            | -        | -       |PSRAM
+//    8 | -        | -           | -             | -             | -            | -        | -       |PSRAM
+//    9 | -        | -           | -             | -             | -            | -        | -       |PSRAM
+//   10 | MISO     | TCK         | TCK           | -             | JTAGSEL      | -        | SPI IRQn|SDIO_D1
+//   11 | MOSI     | UART TX     | UART TX       | -             | SPI IRQn     | -        | JTAGSEL |SDIO_D0
+//   12 | CSN      | TDI         | TDI           | -             | -            | -        |UART TX(S3)|SDIO_CLK
+//   13 | SCK      | SPI IRQn    | SPI IRQn      | -             | -            | -        | -       |SDIO_CMD
+//   14 | SPI IRQn | TDO         | TDO           | -             | -            | -        | -       |SDIO_D3
+//   15 | -        | -           | -             | -             | -            | -        | -       |SDIO_D2
+//   16 | -        | TMS         | TMS           | TF_SDIO_SEL   | -            | PWR_KEY  | -       |TMS
+//   17 | -        | -           | -             | -             | -            | ModeSel  | -       |TCK
+//   18 | -        | -           | -             | -             | -            | -        | -       |TDO
+//   19 | -        | -           | -             | -             | -            | -        | -       |TDI
+//   20 | TDO      | UART RX     | UART RX       | -             | LED6         | UART RX  | LED6    |SD_DET
+//   21 | UART TX  | SDA         | SDA           | USB-C SBU1    | -            | I2C SDA  | -       |UART TX
+//   22 | UART RX  | SCL         | SCL           | UART RX       | UART RX      | UART TX  | UART RX |UART RX
+//   23 | -        | -           | -             | -             | -            | -        | -       |nCFG
+//   24 | -        | -           | -             | -             | -            | -        | -       |LED
+//   25 | -        | -           | -             | -             | -            | -        | -       |SPARE
+//   26 | -        | -           | -             | -             | -            | -        | -       |USB_SEL
+//   27 | LED1     | -           | MOSI          | SPI IRQn      | SDA          | SPI IRQn | -       |SPI IRQn
+//   28 | LED2     | -           | -             | JTAGSEL       | UART TX      | JTAGSEL  | -       |CSN
+//   29 | nCFG     | -           | -             | DDC DAT       | -            | SDA PLL  | -       |SCK
+//   30 | -        | -           | MISO          | UART TX       | -            | SCL PLL  | -       |MISO
+//   31 | N/A      | N/A         | N/A           | N/A           | N/A          | N/A      | N/A     |MOSI
+//   32 | N/A      | N/A         | N/A           | N/A           | N/A          | N/A      | N/A     |(SCL)
+//   33 | N/A      | N/A         | N/A           | N/A           | N/A          | N/A      | N/A     |(SDA)
+//   34 | N/A      | N/A         | N/A           | N/A           | N/A          | N/A      | N/A     |-
+//
+// Notes:
+// - GPIO 13 (NANO20K) and GPIO 10/11/27 (Tang boards) are the default UART pins
+//   of the board and are re-used as SPI IRQn / JTAGSEL, the UART is crossed.
+// - TANG_PRIMER25K GPIO 12 is accessible at button S3, capacitor C22 needs to
+//   be removed.
+// - CONSOLE60K GPIO 29/30 are the default TWI/DDC pins (FPGA L13/M13).
+// - MEGA138KPRO GPIO 27/28 are the default PLL1_TWI pins (FPGA K26/K25).
